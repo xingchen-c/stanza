@@ -10,6 +10,7 @@ internal sealed class CoverWorkflow(WorkflowTasks tasks)
     private bool _enabled;
     // 同曲也可能启动新一轮重试，仅靠曲目 revision 无法排除上一轮回包。
     private long _generation;
+    private CancellationTokenSource? _refreshCancellation;
     private string _key = string.Empty;
     private string _fingerprint = string.Empty;
     public ImmutableArray<byte> Data { get; private set; } = [];
@@ -32,6 +33,7 @@ internal sealed class CoverWorkflow(WorkflowTasks tasks)
     public void Clear()
     {
         _generation++;
+        _refreshCancellation?.Cancel();
         _adapter.ResetCoverState(_key);
         _key = string.Empty;
         _fingerprint = string.Empty;
@@ -52,25 +54,38 @@ internal sealed class CoverWorkflow(WorkflowTasks tasks)
         long revision, Func<bool> isSessionCurrent, Func<long> currentRevision)
     {
         var generation = ++_generation;
+        _refreshCancellation?.Cancel();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(tasks.Token);
+        _refreshCancellation = cancellation;
+        var token = cancellation.Token;
         // 轮次、曲目和会话分别校验，避免开关媒体区或快切后复用旧图片。
         bool IsCurrent() => _enabled && generation == _generation &&
-            revision == currentRevision() && isSessionCurrent() && !tasks.Token.IsCancellationRequested;
-        await RefreshAsync(media, key, IsCurrent);
-        if (string.IsNullOrEmpty(key)) return;
-        foreach (var delay in new[] { 150, 350, 800, 1500 })
+            revision == currentRevision() && isSessionCurrent() && !token.IsCancellationRequested;
+        try
         {
-            await Task.Delay(delay, tasks.Token);
-            if (!IsCurrent()) return;
-            // 封面可能迟于标题到达，每轮重新读取媒体属性，不能反复读第一份缩略图。
-            try { media = await session.ReadMediaAsync(tasks.Token); }
-            catch (OperationCanceledException) when (tasks.Token.IsCancellationRequested) { return; }
-            catch { return; }
-            if (!IsCurrent()) return;
-            await RefreshAsync(media, key, IsCurrent);
+            await RefreshAsync(media, key, IsCurrent, token);
+            if (string.IsNullOrEmpty(key)) return;
+            foreach (var delay in new[] { 150, 350, 800, 1500 })
+            {
+                await Task.Delay(delay, token);
+                if (!IsCurrent()) return;
+                // 封面可能迟于标题到达，每轮重新读取媒体属性，不能反复读第一份缩略图。
+                try { media = await session.ReadMediaAsync(token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch { return; }
+                if (!IsCurrent()) return;
+                await RefreshAsync(media, key, IsCurrent, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_refreshCancellation, cancellation))
+                _refreshCancellation = null;
         }
     }
 
-    private async Task RefreshAsync(PlaybackMedia media, string key, Func<bool> isCurrent)
+    private async Task RefreshAsync(PlaybackMedia media, string key, Func<bool> isCurrent, CancellationToken token)
     {
         if (!isCurrent()) return;
         if (_key != key)
@@ -81,7 +96,7 @@ internal sealed class CoverWorkflow(WorkflowTasks tasks)
         try
         {
             var result = await _adapter.GetCoverAsync(
-                new PlaybackCoverRequest(key, media, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), tasks.Token);
+                new PlaybackCoverRequest(key, media, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), token);
             if (!isCurrent() || result.Action == PlaybackCoverAction.NoChange) return;
             if (result.Action == PlaybackCoverAction.NoCover)
             {
@@ -97,7 +112,7 @@ internal sealed class CoverWorkflow(WorkflowTasks tasks)
             Data = ImmutableArray.CreateRange(bytes);
             Changed?.Invoke();
         }
-        catch (OperationCanceledException) when (tasks.Token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!isCurrent()) return;

@@ -108,6 +108,7 @@ await commands.SendAsync(new ApplyLyricsCandidate(context, candidate), cancellat
 - 适配器控制是否读取、是否允许同曲替换；工作流检查归属并去重、发布字节，展示层解码。
 - QQ / Generic 使用首张稳定封面；网易云允许 5 秒窗口内的迟到封面替换。
 - CoverWorkflow 按 `150 / 350 / 800 / 1500ms` 尝试重读迟到封面。
+- 同曲新轮次和清空封面时取消旧轮次；适配器读取返回后先检查取消，再提交去重状态，防止旧结果被丢弃后同曲无法补图。
 - 保留 GDI+ 对 JPEG / ICC 的容错，再转换并冻结 WPF 图像。避免为简化代码回退为直接解码。
 - UI 控制能力优先来自 `PlaybackInfo.Controls`，读取失败才用策略默认值；播放暂停需兼容 toggle 能力。
 - 当前有上一首 / 播放暂停 / 下一首，主动 seek 未实现，策略 `SupportsSeek = false`。

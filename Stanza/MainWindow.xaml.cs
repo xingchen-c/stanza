@@ -105,7 +105,11 @@ public partial class MainWindow
         OnPlaybackCapabilitiesChanged(_snapshot.Capabilities);
         UpdateLyricsPickerAvailability();
         // 全屏检测独立于播放会话：QQ 音乐未运行（无 SMTC 会话）时也要能隐藏卡片
-        _fullscreenTimer.Tick += (_, _) => UpdateFullscreenState();
+        _fullscreenTimer.Tick += (_, _) =>
+        {
+            UpdateFullscreenState();
+            _windowInterop.EnsureAboveTaskbar(this, _taskbar.TaskbarHandle);
+        };
         _fullscreenTimer.Start();
         LyricHost.SizeChanged += (_, _) => ReapplyLyricDisplay();
         _taskbar.TaskbarChanged += PositionCard;

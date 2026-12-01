@@ -70,6 +70,16 @@ public sealed class TaskbarMonitor : IDisposable
         Task.Run((Action)RefreshCore);
     }
 
+    /// <summary>当前定位的任务栏窗口，用于检查歌词是否被该任务栏遮挡。</summary>
+    public IntPtr TaskbarHandle
+    {
+        get
+        {
+            lock (_sync)
+                return _taskbarHwnd;
+        }
+    }
+
     /// <summary>是否拿到了有效的任务栏矩形</summary>
     public bool HasTaskbar
     {
