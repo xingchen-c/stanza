@@ -9,6 +9,80 @@ namespace Stanza.Tests;
 public class PlaybackSourceSelectorTests
 {
     [Fact]
+    public void Auto_whitelist_excludes_current_and_selects_allowed_playing_session()
+    {
+        var sessions = new[]
+        {
+            Descriptor("other", "other.exe", PlaybackState.Playing, true),
+            Descriptor("paused", "paused.exe", PlaybackState.Paused, false),
+            Descriptor("playing", "music.exe", PlaybackState.Playing, false)
+        };
+        Assert.Equal(2, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", ["app:paused.exe", "APP:MUSIC.EXE"]));
+    }
+
+    [Fact]
+    public void Auto_whitelist_keeps_allowed_current_even_if_paused()
+    {
+        var sessions = new[]
+        {
+            Descriptor("current", "current.exe", PlaybackState.Paused, true),
+            Descriptor("playing", "playing.exe", PlaybackState.Playing, false)
+        };
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "current", ["app:CURRENT.exe", "app:playing.exe"]));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "current", null));
+    }
+
+    [Fact]
+    public void Auto_whitelist_empty_or_offline_does_not_fall_back_and_reconnects()
+    {
+        var sessions = new[] { Descriptor("other", "other.exe", PlaybackState.Playing, true) };
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", []));
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", ["app:allowed.exe"]));
+        var reconnected = sessions.Append(Descriptor("allowed", "allowed.exe", PlaybackState.Paused, false)).ToArray();
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(reconnected, "Auto", "other", ["app:allowed.exe"]));
+    }
+
+    [Fact]
+    public void Fixed_and_legacy_sources_ignore_auto_whitelist()
+    {
+        var sessions = new[] { Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true) };
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "app:QQMusic.exe", "qq", []));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "QQ", "qq", []));
+    }
+
+    [Fact]
+    public void App_selection_follows_requested_application_even_when_other_is_current()
+    {
+        var sessions = new[]
+        {
+            Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, false),
+            Descriptor("mf", "synthetic.musicfree.app", PlaybackState.Playing, true)
+        };
+
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "mf"));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "app:QQMusic.exe", "mf"));
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "app:SYNTHETIC.MUSICFREE.APP", "qq"));
+    }
+
+    [Fact]
+    public void App_selection_does_not_fall_back_when_application_is_missing()
+    {
+        var sessions = new[] { Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true) };
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "app:missing.exe", "qq"));
+    }
+
+    [Fact]
+    public void App_selection_keeps_paused_application_when_another_is_playing()
+    {
+        var sessions = new[]
+        {
+            Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true),
+            Descriptor("mf", "synthetic.musicfree.app", PlaybackState.Paused, false)
+        };
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "app:synthetic.musicfree.app", "qq"));
+    }
+
+    [Fact]
     public void Auto_prefers_current_session_over_another_playing_session()
     {
         var sessions = new[]

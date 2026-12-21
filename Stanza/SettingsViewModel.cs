@@ -18,6 +18,10 @@ internal sealed class SettingsViewModel
     public double CardWidth { get; set; }
     public string CompatibilityMode { get; set; } = "Auto";
     public string AnimationSpeed { get; set; } = "Normal";
+    public string PlaybackSourceId { get; set; } = "Auto";
+    public string PlaybackSourceName { get; set; } = "";
+    public bool PlaybackSourceWhitelistEnabled { get; set; }
+    public List<PlaybackSourceOption> PlaybackSourceWhitelist { get; set; } = [];
 
     public bool IsValid => TaskbarLocatorWhitelist.Count > 0;
 
@@ -37,7 +41,11 @@ internal sealed class SettingsViewModel
             AutoCardWidth = settings.AutoCardWidth,
             CardWidth = settings.CardWidth,
             CompatibilityMode = settings.CompatibilityMode,
-            AnimationSpeed = settings.AnimationSpeed
+            AnimationSpeed = settings.AnimationSpeed,
+            PlaybackSourceId = settings.PlaybackSourceId,
+            PlaybackSourceName = settings.PlaybackSourceName,
+            PlaybackSourceWhitelistEnabled = settings.PlaybackSourceWhitelistEnabled,
+            PlaybackSourceWhitelist = [.. settings.PlaybackSourceWhitelist]
         };
     }
 
@@ -62,7 +70,19 @@ internal sealed class SettingsViewModel
             AutoCardWidth = AutoCardWidth,
             CardWidth = CardWidth,
             CompatibilityMode = CompatibilityMode,
-            AnimationSpeed = AnimationSpeed
+            AnimationSpeed = AnimationSpeed,
+            PlaybackSourceId = PlaybackSourceId,
+            PlaybackSourceName = PlaybackSourceName,
+            PlaybackSourceWhitelistEnabled = PlaybackSourceWhitelistEnabled,
+            PlaybackSourceWhitelist = [.. PlaybackSourceWhitelist]
         };
+    }
+
+    public IReadOnlyList<PlaybackSourceOption> BuildPlaybackSourceOptions(IReadOnlyList<PlaybackSourceOption> detected)
+    {
+        List<PlaybackSourceOption> options = [new("Auto", "自动"), .. detected];
+        if (PlaybackSourceId != "Auto" && !detected.Any(option => option.Id == PlaybackSourceId))
+            options.Add(new(PlaybackSourceId, $"{PlaybackSourceName}（未运行）"));
+        return options;
     }
 }

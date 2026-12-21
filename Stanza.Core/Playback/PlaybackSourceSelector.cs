@@ -11,37 +11,45 @@ internal static class PlaybackSourceSelector
     public static int SelectIndex(
         IReadOnlyList<PlaybackSessionDescriptor> sessions,
         string requestedSource,
-        string? currentSessionId)
+        string? currentSessionId,
+        IReadOnlyList<string>? allowedAppIds = null)
     {
         if (sessions.Count == 0)
             return -1;
 
         var currentIndex = FindIndexById(sessions, currentSessionId);
-        if (string.Equals(
-                requestedSource,
-                PlaybackSourceIds.Auto,
-                StringComparison.OrdinalIgnoreCase) &&
-            currentIndex >= 0)
+        var isAuto = string.Equals(requestedSource, PlaybackSourceIds.Auto, StringComparison.OrdinalIgnoreCase);
+        var allowed = isAuto && allowedAppIds is not null
+            ? new HashSet<string>(allowedAppIds, StringComparer.OrdinalIgnoreCase)
+            : null;
+        if (isAuto && currentIndex >= 0 &&
+            (allowed is null || allowed.Contains(PlaybackSourceIds.AppPrefix + sessions[currentIndex].SourceAppUserModelId)))
             return currentIndex;
 
         var candidates = Enumerable.Range(0, sessions.Count);
 
-        if (!string.Equals(
-                requestedSource,
-                PlaybackSourceIds.Auto,
-                StringComparison.OrdinalIgnoreCase))
+        if (isAuto && allowed is not null)
+            candidates = candidates.Where(index => allowed.Contains(
+                PlaybackSourceIds.AppPrefix + sessions[index].SourceAppUserModelId));
+        else if (!isAuto)
         {
-            var requestedPolicy = PlaybackSourceRegistry.All.FirstOrDefault(
-                p => string.Equals(
-                    p.Key,
-                    requestedSource,
-                    StringComparison.OrdinalIgnoreCase));
+            if (requestedSource.StartsWith(PlaybackSourceIds.AppPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var aumid = requestedSource[PlaybackSourceIds.AppPrefix.Length..];
+                candidates = candidates.Where(index => string.Equals(
+                    sessions[index].SourceAppUserModelId, aumid, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                var requestedPolicy = PlaybackSourceRegistry.All.FirstOrDefault(
+                    p => string.Equals(p.Key, requestedSource, StringComparison.OrdinalIgnoreCase));
 
-            if (requestedPolicy is null)
-                return -1;
+                if (requestedPolicy is null)
+                    return -1;
 
-            candidates = candidates.Where(index =>
-                requestedPolicy.Matches(sessions[index].SourceAppUserModelId));
+                candidates = candidates.Where(index =>
+                    requestedPolicy.Matches(sessions[index].SourceAppUserModelId));
+            }
         }
 
         var ordered = candidates

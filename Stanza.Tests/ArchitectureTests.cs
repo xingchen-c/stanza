@@ -101,7 +101,8 @@ public sealed class ArchitectureTests
         });
         await fixture.WaitUntilAsync(() => fixture.Queries.CreateLyricsSelectionContext()?.Key != context.Key);
         Assert.False(await fixture.Commands.SendAsync(new SetLyricOffset(context, 600)));
-        Assert.Equal(300, fixture.Container.GetRequiredService<ILyricsOffsetStore>().Get(context.Key));
+        Assert.Equal(300, fixture.Queries.GetLyricOffset(context));
+        Assert.Equal(0, fixture.Queries.GetSnapshot().LyricOffsetMs);
     }
 
     [Fact]
@@ -250,14 +251,14 @@ public sealed class ArchitectureTests
         var candidate = TestLyricsProvider.Candidate(context.Query);
         Assert.True(await fixture.Commands.SendAsync(new ApplyLyricsCandidate(context, candidate)));
         var choices = fixture.Container.GetRequiredService<ILyricsChoiceStore>();
-        Assert.True(choices.TryGet(context.Key, out _));
+        Assert.True(choices.TryGet(context.Query.CorrectionKey, out _));
         choices.Put("其他歌曲", candidate);
         fixture.Provider.Load = _ => Task.FromResult(new LyricsResult(LyricsLoadResult.Loaded, [new(0, "新自动歌词")]));
 
         Assert.True(await fixture.Commands.SendAsync(new RestoreAutomaticLyrics(context)));
 
         Assert.Equal("新自动歌词", fixture.Queries.GetSnapshot().Lines.Single().Text);
-        Assert.False(choices.TryGet(context.Key, out _));
+        Assert.False(choices.TryGet(context.Query.CorrectionKey, out _));
         Assert.True(choices.TryGet("其他歌曲", out _));
         var cache = fixture.Container.GetRequiredService<ILyricsCacheStore>();
         Assert.True(cache.TryGet(LyricsLoader.AutomaticCacheKey(context.Query), out _, out var lines));
@@ -269,7 +270,141 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
-    public async Task 清除歌词数据命令清除缓存与记忆并保留当前歌词和单曲偏移()
+    public async Task 换专辑搜索期间更新时长应按新证据首次决策并写入对应缓存()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var session = fixture.Gateway.Session;
+        var started = new TaskCompletionSource<LyricsQuery>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var candidates = new TaskCompletionSource<IReadOnlyList<LyricCandidate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searches = 0;
+        fixture.Provider.Search = query =>
+        {
+            searches++;
+            started.TrySetResult(query);
+            return candidates.Task;
+        };
+        fixture.Provider.Load = candidate => Task.FromResult(new LyricsResult(LyricsLoadResult.Loaded, [new(0, candidate.Id)]));
+        await fixture.InStateAsync(() =>
+        {
+            session.Album = "重录专辑";
+            session.Status = RawPlaybackStatus.Playing;
+            session.TimelineTimestamp = DateTimeOffset.UtcNow.AddSeconds(1);
+            session.RaiseMediaChanged();
+        });
+        var initial = await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await fixture.InStateAsync(() =>
+        {
+            session.DurationMs = 180000;
+            session.TimelineTimestamp = session.TimelineTimestamp!.Value.AddSeconds(1);
+        });
+        await fixture.WaitUntilAsync(() => fixture.Queries.CreateLyricsSelectionContext()?.Query.DurationMs == 180000);
+        var current = fixture.Queries.CreateLyricsSelectionContext()!.Query;
+        candidates.SetResult([
+            TestLyricsProvider.Candidate(current) with { Id = "新录音", Album = "甲" },
+            TestLyricsProvider.Candidate(current) with { Id = "旧录音", Album = "乙", DurationMs = 200000 }
+        ]);
+        await fixture.WaitUntilAsync(() => fixture.Queries.GetSnapshot().Lines.Count > 0);
+        Assert.Null(initial.DurationMs);
+        Assert.Equal(1, searches);
+        Assert.Equal("新录音", fixture.Queries.GetSnapshot().Lines.Single().Text);
+        var cache = fixture.Container.GetRequiredService<ILyricsCacheStore>();
+        Assert.Null(await cache.GetAsync(LyricsLoader.AutomaticCacheKey(initial)));
+        var hit = await cache.GetAsync(LyricsLoader.AutomaticCacheKey(current));
+        Assert.Equal(LyricsCandidateRanker.Fingerprint(current), hit?.Decision?.QueryFingerprint);
+    }
+
+    [Fact]
+    public async Task 首次歧义快速重试成功时不提示手选()
+    {
+        await using var fixture = new ArchitectureFixture();
+        var snapshots = new List<NowPlayingSnapshot>();
+        fixture.Queries.Changed += snapshots.Add;
+        var searches = 0;
+        fixture.Provider.Search = query => Task.FromResult<IReadOnlyList<LyricCandidate>>([
+            TestLyricsProvider.Candidate(query) with { Artist = ++searches == 1 ? "其他歌手" : query.Artist }
+        ]);
+        fixture.Gateway.Session.Status = RawPlaybackStatus.Playing;
+        await fixture.StartAsync();
+        await fixture.WaitUntilAsync(() => fixture.Queries.GetSnapshot().Lines.Count > 0);
+        await fixture.InStateAsync(() => fixture.Queries.Changed -= snapshots.Add);
+        Assert.Equal(2, searches);
+        Assert.Contains(snapshots, s => s.Status == "正在获取歌词…");
+        Assert.DoesNotContain(snapshots, s => s.Status.Contains("选择歌词") || s.Status.Contains("手动选择"));
+    }
+
+    [Fact]
+    public async Task 同名同歌手换专辑后手选和偏移独立且旧窗口失效()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var first = fixture.Queries.CreateLyricsSelectionContext()!;
+        var chosen = TestLyricsProvider.Candidate(first.Query) with { Id = "manual", Title = "修正的歌名" };
+        Assert.True(await fixture.Commands.SendAsync(new ApplyLyricsCandidate(first, chosen)));
+        Assert.True(await fixture.Commands.SendAsync(new SetLyricOffset(first, 300)));
+
+        var session = fixture.Gateway.Session;
+        await fixture.InStateAsync(() => { session.Album = "重录专辑"; session.RaiseMediaChanged(); });
+        await fixture.WaitUntilAsync(() => fixture.Queries.CreateLyricsSelectionContext()?.Query.Album == "重录专辑");
+        var second = fixture.Queries.CreateLyricsSelectionContext()!;
+        Assert.False(fixture.Queries.IsLyricsSelectionCurrent(first));
+        Assert.False(await fixture.Commands.SendAsync(new ApplyLyricsCandidate(first, chosen)));
+        Assert.Equal(0, fixture.Queries.GetLyricOffset(second));
+        Assert.Equal(0, fixture.Queries.GetSnapshot().LyricOffsetMs);
+        Assert.True(await fixture.Commands.SendAsync(new SetLyricOffset(second, -200)));
+        Assert.True(await fixture.Commands.SendAsync(new RestoreAutomaticLyrics(second)));
+
+        await fixture.InStateAsync(() => { session.Album = first.Query.Album!; session.RaiseMediaChanged(); });
+        await fixture.WaitUntilAsync(() => fixture.Queries.CreateLyricsSelectionContext()?.Query.Album == first.Query.Album);
+        Assert.Equal(300, fixture.Queries.GetSnapshot().LyricOffsetMs);
+        Assert.False(fixture.Queries.IsLyricsSelectionCurrent(first));
+        Assert.True(await fixture.Commands.SendAsync(new ClearLyricsData()));
+        fixture.Provider.Load = c => Task.FromResult(new LyricsResult(LyricsLoadResult.Loaded, [new(0, c.Id)]));
+        await fixture.InStateAsync(() => { session.Status = RawPlaybackStatus.Playing; session.RaisePlaybackChanged(); });
+        await fixture.WaitUntilAsync(() => fixture.Queries.GetSnapshot().Lines.Count > 0);
+        Assert.Equal("manual", fixture.Queries.GetSnapshot().Lines.Single().Text);
+    }
+
+    [Fact]
+    public async Task 恢复本专辑自动匹配不会误删旧版通用手选或再次沿用它()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var context = fixture.Queries.CreateLyricsSelectionContext()!;
+        var choices = fixture.Container.GetRequiredService<ILyricsChoiceStore>();
+        var cache = fixture.Container.GetRequiredService<ILyricsCacheStore>();
+        choices.Put(context.Key, TestLyricsProvider.Candidate(context.Query) with { Id = "legacy", Album = null });
+        fixture.Provider.Load = c => Task.FromResult(new LyricsResult(LyricsLoadResult.Loaded, [new(0, c.Id)]));
+
+        var before = new LyricsWorkflow(cache, choices, () => context.Key, fixture.Provider);
+        await before.LoadAsync(context.Query);
+        Assert.Equal("legacy", before.Lyrics.Lines.Single().Text);
+        Assert.True(await fixture.Commands.SendAsync(new RestoreAutomaticLyrics(context)));
+        var after = new LyricsWorkflow(cache, choices, () => context.Key, fixture.Provider);
+        await after.LoadAsync(context.Query);
+        Assert.Equal(context.Key, after.Lyrics.Lines.Single().Text);
+        await after.LoadAsync(context.Query with { Album = "另一张专辑" });
+        Assert.Equal("legacy", after.Lyrics.Lines.Single().Text);
+    }
+
+    [Fact]
+    public async Task 旧偏移可沿用且本专辑归零不删除其他版本的旧偏移()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var context = fixture.Queries.CreateLyricsSelectionContext()!;
+        var offsets = fixture.Container.GetRequiredService<ILyricsOffsetStore>();
+        Assert.True(offsets.Set(context.Key, 400));
+        Assert.Equal(400, fixture.Queries.GetLyricOffset(context));
+        Assert.True(await fixture.Commands.SendAsync(new SetLyricOffset(context, 0)));
+        Assert.Equal(0, fixture.Queries.GetLyricOffset(context));
+        Assert.Equal(400, offsets.Get(context.Key));
+        offsets.Initialize();
+        Assert.Equal(0, fixture.Queries.GetLyricOffset(context));
+    }
+
+    [Fact]
+    public async Task 清除歌词缓存保留手选记忆当前歌词和单曲偏移()
     {
         await using var fixture = new ArchitectureFixture();
         await fixture.StartAsync();
@@ -288,8 +423,8 @@ public sealed class ArchitectureTests
         Assert.False(cache.TryGet(context.Key, out _, out _));
         Assert.False(cache.TryGet(LyricsLoader.CandidateCacheKey(context.Key, candidate), out _, out _));
         Assert.False(cache.TryGet("其他歌曲", out _, out _));
-        Assert.False(choices.TryGet(context.Key, out _));
-        Assert.False(choices.TryGet("其他歌曲", out _));
+        Assert.True(choices.TryGet(context.Query.CorrectionKey, out _));
+        Assert.True(choices.TryGet("其他歌曲", out _));
         Assert.Equal(300, fixture.Queries.GetSnapshot().LyricOffsetMs);
         Assert.Equal("测试歌词", fixture.Queries.GetSnapshot().Lines.Single().Text);
         fixture.Provider.Load = _ => Task.FromResult(new LyricsResult(LyricsLoadResult.Loaded, [new(0, "重新获取的歌词")]));
@@ -306,6 +441,42 @@ public sealed class ArchitectureTests
         Assert.Equal(PlaybackSourceIds.NetEase, fixture.Gateway.PlaybackSourceMode);
         Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(null)));
         Assert.Equal(PlaybackSourceIds.Auto, fixture.Gateway.PlaybackSourceMode);
+    }
+
+    [Fact]
+    public async Task 播放器查询与选择命令保留实际应用标识()
+    {
+        await using var fixture = new ArchitectureFixture();
+        fixture.Gateway.PlaybackSources =
+        [
+            new("app:QQMusic.exe", "QQ 音乐"),
+            new("app:test.musicfree", "MusicFree")
+        ];
+
+        var sources = fixture.Queries.GetPlaybackSources();
+        Assert.Equal(fixture.Gateway.PlaybackSources, sources);
+        var musicFree = Assert.Single(sources, source => source.DisplayName == "MusicFree");
+
+        Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(musicFree.Id)));
+        Assert.Equal("app:test.musicfree", fixture.Gateway.PlaybackSourceMode);
+        Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(PlaybackSourceIds.Auto)));
+        Assert.Equal(PlaybackSourceIds.Auto, fixture.Gateway.PlaybackSourceMode);
+    }
+
+    [Fact]
+    public async Task 自动监听白名单经命令传递并可关闭()
+    {
+        await using var fixture = new ArchitectureFixture();
+
+        Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(PlaybackSourceIds.Auto,
+            ["app:test.musicfree"])));
+        Assert.Equal(new[] { "app:test.musicfree" }, fixture.Gateway.AllowedAppIds);
+
+        Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(PlaybackSourceIds.Auto, [])));
+        Assert.Empty(fixture.Gateway.AllowedAppIds!);
+
+        Assert.True(await fixture.Commands.SendAsync(new SelectPlaybackSource(PlaybackSourceIds.Auto)));
+        Assert.Null(fixture.Gateway.AllowedAppIds);
     }
 
     [Fact]
@@ -379,7 +550,7 @@ public sealed class ArchitectureTests
         Assert.False(await apply);
         result.SetResult(new(LyricsLoadResult.Loaded, [new(0, "迟到歌词")]));
         Assert.Empty(fixture.Queries.GetSnapshot().Lines);
-        Assert.False(fixture.Container.GetRequiredService<ILyricsChoiceStore>().TryGet(context.Key, out _));
+        Assert.False(fixture.Container.GetRequiredService<ILyricsChoiceStore>().TryGet(context.Query.CorrectionKey, out _));
     }
 
     [Fact]

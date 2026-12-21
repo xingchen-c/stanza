@@ -21,9 +21,21 @@ public class TrackDurationEvidenceTests
         var evidence = new TrackDurationEvidence();
         Assert.Equal(200000, evidence.Read("甲", 200000, 1000, 2000));
         Assert.Null(evidence.Read("乙", 200000, 1000, 2100));
-        Assert.Equal(200000, evidence.Read("乙", 200000, 2200, 2300));
+        Assert.Null(evidence.Read("乙", 200000, 2200, 2300));
+        Assert.Null(evidence.Read("乙", 200000, 2200, 2400));
+        Assert.Equal(200000, evidence.Read("乙", 200000, 2500, 2600));
         evidence.Reset();
         Assert.Equal(180000, evidence.Read("甲", 180000, 2000, 2400));
+    }
+
+    [Fact]
+    public void 新快照带上一曲时长时等待更新值而不拖延正常换曲()
+    {
+        var evidence = new TrackDurationEvidence();
+        Assert.Equal(224000, evidence.Read("甲", 224000, 1000, 1000));
+        Assert.Null(evidence.Read("乙", 224000, 1100, 1100));
+        Assert.Equal(196713, evidence.Read("乙", 196713, 1300, 1400));
+        Assert.Equal(220000, evidence.Read("丙", 220000, 1500, 1500));
     }
 
     [Theory]

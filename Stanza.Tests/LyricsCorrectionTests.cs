@@ -48,7 +48,7 @@ public sealed class LyricsCorrectionTests(SqliteStorageFixture fixture)
         var choices = new InMemoryLyricsChoiceStore();
         var provider = new Provider();
         var coordinator = new LyricsWorkflow(cache, choices, () => Query.Key, provider);
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, ManualCandidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, ManualCandidate);
         provider.Automatic.SetResult(Result("自动词"));
 
         Assert.True(await coordinator.RestoreAutomaticAsync(Query));

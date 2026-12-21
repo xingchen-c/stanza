@@ -45,12 +45,24 @@ public sealed class AppDataPathsTests
         Assert.True(AppDataPaths.IsCustomDirectory);
         Assert.Equal(TestEnvironment.DataDirectory, AppDataPaths.DataDirectory);
 
-        var settings = new AppSettings { FontSize = 23, LyricOffsetMs = 450 };
+        var settings = new AppSettings
+        {
+            FontSize = 23,
+            LyricOffsetMs = 450,
+            PlaybackSourceId = "app:test.musicfree",
+            PlaybackSourceName = "MusicFree",
+            PlaybackSourceWhitelistEnabled = true,
+            PlaybackSourceWhitelist = [new("app:test.musicfree", "MusicFree")]
+        };
         new SettingsFile().Save(settings);
         Assert.True(File.Exists(Path.Combine(TestEnvironment.DataDirectory, "settings.json")));
         Assert.False(File.Exists(AppDataPaths.SettingsPath + ".tmp"));
         Assert.Equal(settings.FontSize, new SettingsFile().Load().FontSize);
         Assert.Equal(settings.LyricOffsetMs, new SettingsFile().Load().LyricOffsetMs);
+        Assert.Equal(settings.PlaybackSourceId, new SettingsFile().Load().PlaybackSourceId);
+        Assert.Equal(settings.PlaybackSourceName, new SettingsFile().Load().PlaybackSourceName);
+        Assert.True(new SettingsFile().Load().PlaybackSourceWhitelistEnabled);
+        Assert.Equal(settings.PlaybackSourceWhitelist, new SettingsFile().Load().PlaybackSourceWhitelist);
 
         var database = new LocalDatabase();
         database.Initialize();

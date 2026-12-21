@@ -274,21 +274,21 @@ internal sealed class PlaybackWorkflow : IDisposable
                 props.Artist ?? string.Empty,
                 props.AlbumTitle ?? string.Empty,
                 null));
-            metadata = metadata with { DurationMs = ReadDurationMs(metadata.Title, metadata.Artist) };
             var title = metadata.Title;
             var artist = metadata.Artist;
-            var lyricsQuery = new LyricsQuery(title, artist, metadata.DurationMs, metadata.Album,
+            var lyricsQuery = new LyricsQuery(title, artist, null, metadata.Album,
                 PreferredLyricsSource(_state.SourcePolicy.Key, _state.SourceAppUserModelId));
             AppLog.Debug($"媒体属性: 标题={title} 歌手={artist} 封面引用={props.ReadCoverAsync is not null}");
             // 切歌瞬间元数据可能短暂为空：保留上一首的显示信息，避免悬停面板闪空歌名
             if (!string.IsNullOrWhiteSpace(title))
             {
+                lyricsQuery = lyricsQuery with { DurationMs = ReadDurationMs(lyricsQuery.CorrectionKey) };
                 _state.NowPlaying = new NowPlaying(
                     TrackKey.Of(title, artist),
                     title,
                     artist,
                     metadata.Album,
-                    metadata.DurationMs,
+                    lyricsQuery.DurationMs,
                     PlaybackState,
                     _state.SourcePolicy.Key,
                     _state.SourceAppUserModelId);
@@ -383,20 +383,17 @@ internal sealed class PlaybackWorkflow : IDisposable
                     // 读取失败按可渲染处理
                 }
 
-            _lyricsCoordinator.ApplyResult(
-                key,
-                result,
-                showNotFound: snapshotReady && result != LyricsLoadResult.NotFound);
+            var needsRecovery = result is LyricsLoadResult.NotFound or LyricsLoadResult.Ambiguous;
+            _lyricsCoordinator.ApplyResult(key, result, showStatus: !needsRecovery);
             if (!snapshotReady)
                 AppLog.Debug($"加载完成但时间线快照未就绪，保留占位等待新快照: key={key}");
 
-            // 偶发：切歌瞬间搜索失败 / QQ 接口限流。NotFound 不缓存，延迟重试一次，
-            // 避免"未找到歌词"被定死整首歌（重试期间已有占位文本，无闪烁）。
-            if (result is LyricsLoadResult.NotFound or LyricsLoadResult.Ambiguous)
+            // 首次未确定时保留获取占位，让快速重试先消化切歌期间的临时歧义。
+            if (needsRecovery)
                 _lyricsCoordinator.ScheduleRecovery(
                     key,
-                    lyricsQuery,
-                    token => ReadCurrentQueryForRecoveryAsync(key, token));
+                    _state.Requests.CreateContext()?.Query ?? lyricsQuery,
+                    token => ReadCurrentQueryForRecoveryAsync(key, token), result);
         }
         catch (Exception ex)
         {
@@ -418,15 +415,13 @@ internal sealed class PlaybackWorkflow : IDisposable
     }
 
     /// <summary>读取当前歌曲时长（搜索匹配辅助；切歌瞬间 EndTime 可能还是旧值）</summary>
-    private int? ReadDurationMs(string title, string artist)
+    private int? ReadDurationMs(string correctionKey)
     {
-        if (string.IsNullOrWhiteSpace(title))
-            return null;
         try
         {
             var timeline = _session?.GetTimeline();
             if (timeline is not null)
-                return _state.DurationEvidence.Read(TrackKey.Of(title, artist),
+                return _state.DurationEvidence.Read(correctionKey,
                     timeline.EndTime.TotalMilliseconds is > 0 and <= int.MaxValue
                         ? (int)timeline.EndTime.TotalMilliseconds : null,
                     timeline.LastUpdatedTime.ToUnixTimeMilliseconds(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -490,21 +485,21 @@ internal sealed class PlaybackWorkflow : IDisposable
             props.Artist ?? string.Empty,
             props.AlbumTitle ?? string.Empty,
             null));
-        metadata = metadata with { DurationMs = ReadDurationMs(metadata.Title, metadata.Artist) };
         if (string.IsNullOrWhiteSpace(metadata.Title))
             return RecoveryProbe.Retry();
 
         var query = new LyricsQuery(
             metadata.Title,
             metadata.Artist,
-            metadata.DurationMs,
+            null,
             metadata.Album,
             PreferredLyricsSource(_state.SourcePolicy.Key, _state.SourceAppUserModelId));
-        if (query.Key == expectedKey)
-            _state.Requests.ConfirmTrack(query);
-        return query.Key == expectedKey
-            ? RecoveryProbe.Ready(query)
-            : RecoveryProbe.Abort();
+        // 探测不负责确认换曲。临时不一致不能污染当前曲目的时长，也不能让恢复无人接管。
+        if (query.CorrectionKey != _state.Requests.CorrectionKey)
+            return RecoveryProbe.Retry();
+        query = query with { DurationMs = ReadDurationMs(query.CorrectionKey) };
+        _state.Requests.ConfirmTrack(query);
+        return RecoveryProbe.Ready(query);
     }
 
     /// <summary>媒体区：上一首</summary>

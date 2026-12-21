@@ -19,25 +19,27 @@ internal sealed class SqliteLyricsOffsetStore(LocalDatabase database) : ILyricsO
     }
 
     // 启动时读入，渲染 ticker 只访问内存；写入由 UI 线程串行调用。
-    public int Get(string key) => _items.GetValueOrDefault(key);
+    public int Get(string key, string? correctionKey = null) =>
+        correctionKey is not null && _items.TryGetValue(correctionKey, out var value) ? value : _items.GetValueOrDefault(key);
 
-    public bool Set(string key, int offsetMs)
+    public bool Set(string key, int offsetMs, bool keepZero = false)
     {
         try
         {
             using var connection = database.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = offsetMs == 0
+            var remove = offsetMs == 0 && !keepZero;
+            command.CommandText = remove
                 ? "DELETE FROM lyrics_offset WHERE key = $key;"
                 : """
                   INSERT INTO lyrics_offset(key, offset_ms) VALUES($key, $offset)
                   ON CONFLICT(key) DO UPDATE SET offset_ms = excluded.offset_ms;
                   """;
             command.Parameters.AddWithValue("$key", key);
-            if (offsetMs != 0)
+            if (!remove)
                 command.Parameters.AddWithValue("$offset", offsetMs);
             command.ExecuteNonQuery();
-            if (offsetMs == 0)
+            if (remove)
                 _items.Remove(key);
             else
                 _items[key] = offsetMs;

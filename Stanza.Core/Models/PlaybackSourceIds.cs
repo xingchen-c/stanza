@@ -6,6 +6,9 @@ internal static class PlaybackSourceIds
     /// <summary>自动选择系统当前会话，并按会话来源匹配策略。</summary>
     public const string Auto = "Auto";
 
+    /// <summary>按系统应用标识选择播放器的前缀。</summary>
+    public const string AppPrefix = "app:";
+
     /// <summary>QQ 音乐播放源。</summary>
     public const string QqMusic = "QQ";
 

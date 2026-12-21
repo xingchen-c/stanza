@@ -9,6 +9,7 @@ internal sealed class MediaRequestIdentity
         private long _epoch;
         private long _metadataSequence;
         private LyricsQuery? _query;
+        internal string? CorrectionKey { get; private set; }
         private bool _metadataReady;
 
         /// <summary>会话或曲目变化即递增；即使 A→B→A，旧 A 的选择上下文也已失效。</summary>
@@ -21,6 +22,7 @@ internal sealed class MediaRequestIdentity
             _metadataSequence++;
             Revision++;
             _query = null;
+            CorrectionKey = null;
             _metadataReady = false;
         }
 
@@ -39,8 +41,10 @@ internal sealed class MediaRequestIdentity
 
         public bool ConfirmTrack(LyricsQuery query)
         {
-            // 补全时长或专辑仍是同一曲目，不应使已经打开的选择窗口失效。
-            var changed = _query?.Key != query.Key;
+            // 允许时长补齐；专辑变化后旧窗口不能再操作新版本的歌词。
+            var correctionKey = query.CorrectionKey;
+            var changed = CorrectionKey != correctionKey;
+            CorrectionKey = correctionKey;
             if (changed)
                 Revision++;
             _query = query;

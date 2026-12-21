@@ -8,7 +8,7 @@ namespace Stanza.Infrastructure.Lyrics;
 
 /// <summary>
 ///     用户手动选择歌词的记忆：应用数据目录 stanza.db / lyrics_choice。
-///     key（歌名 + 歌手）→ 用户选中的候选；首次运行会迁移旧 lyrics-choice.json。
+///     key（歌名 + 歌手，可含专辑）→ 用户选中的候选；首次运行会迁移旧 lyrics-choice.json。
 /// </summary>
 public sealed class SqliteLyricsChoiceStore : ILyricsChoiceStore
 {
@@ -59,9 +59,6 @@ public sealed class SqliteLyricsChoiceStore : ILyricsChoiceStore
                     return false;
 
                 var parsed = JsonSerializer.Deserialize<LyricCandidate>(payload);
-                if (parsed is null)
-                    return false;
-
                 Touch(connection, key);
                 candidate = parsed;
                 return true;
@@ -76,7 +73,7 @@ public sealed class SqliteLyricsChoiceStore : ILyricsChoiceStore
     }
 
     /// <summary>记录某首歌的选择（覆盖旧选择），并控制总记录数。</summary>
-    public void Put(string key, LyricCandidate candidate)
+    public void Put(string key, LyricCandidate? candidate)
     {
         lock (_gate)
         {

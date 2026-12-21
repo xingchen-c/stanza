@@ -86,10 +86,17 @@ internal sealed class TestPlaybackGateway : IPlaybackGateway
     public string PlaybackSourceMode { get; private set; } = PlaybackSourceIds.Auto;
     public bool Disposed { get; private set; }
     public int RefreshCount { get; private set; }
+    public IReadOnlyList<PlaybackSourceOption> PlaybackSources { get; set; } = [];
+    public IReadOnlyList<string>? AllowedAppIds { get; private set; }
+    public IReadOnlyList<PlaybackSourceOption> GetPlaybackSources() => PlaybackSources;
     public Task InitializeAsync(CancellationToken cancellationToken)
     { Select(Session); return Task.CompletedTask; }
     public void RefreshSelection() => RefreshCount++;
-    public void SetPlaybackSource(string? mode) => PlaybackSourceMode = mode ?? PlaybackSourceIds.Auto;
+    public void SetPlaybackSource(string? mode, IReadOnlyList<string>? allowedAppIds = null)
+    {
+        PlaybackSourceMode = mode ?? PlaybackSourceIds.Auto;
+        AllowedAppIds = allowedAppIds;
+    }
     public void Select(TestPlaybackSession session)
     {
         Session = session;
@@ -102,8 +109,11 @@ internal sealed class TestPlaybackGateway : IPlaybackGateway
 internal sealed class TestPlaybackSession : IPlaybackSession
 {
     public string Title { get; set; } = "测试歌曲";
+    public string Album { get; set; } = "测试专辑";
     public RawPlaybackStatus Status { get; set; } = RawPlaybackStatus.Paused;
     public int PositionMs { get; set; } = 5000;
+    public int DurationMs { get; set; } = 200000;
+    public DateTimeOffset? TimelineTimestamp { get; set; }
     public byte[]? Cover { get; set; }
     public int TimelineReads { get; private set; }
     public int StatusReads { get; private set; }
@@ -127,12 +137,13 @@ internal sealed class TestPlaybackSession : IPlaybackSession
     public PlaybackTimeline GetTimeline()
     {
         TimelineReads++;
-        return new(TimeSpan.FromMilliseconds(PositionMs), TimeSpan.FromSeconds(200), DateTimeOffset.UtcNow);
+        return new(TimeSpan.FromMilliseconds(PositionMs), TimeSpan.FromMilliseconds(DurationMs),
+            TimelineTimestamp ?? DateTimeOffset.UtcNow);
     }
     public Task<PlaybackMedia> ReadMediaAsync(CancellationToken cancellationToken = default)
     {
         MediaReads++;
-        return Task.FromResult(new PlaybackMedia(Title, "测试歌手", "测试专辑", _ => Task.FromResult(Cover)));
+        return Task.FromResult(new PlaybackMedia(Title, "测试歌手", Album, _ => Task.FromResult(Cover)));
     }
     public Task PreviousAsync() { PreviousCount++; return Task.CompletedTask; }
     public Task TogglePlayPauseAsync() { ToggleCount++; return Task.CompletedTask; }

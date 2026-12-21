@@ -10,6 +10,30 @@ public class LyricsRecoveryTests
 {
     private static readonly LyricsQuery Query = new("测试歌曲", "测试歌手", 180_000);
 
+    [Theory]
+    [InlineData(LyricsLoadResult.NotFound, "未找到歌词")]
+    [InlineData(LyricsLoadResult.Ambiguous, "歌词匹配不确定，可手动选择")]
+    [InlineData(LyricsLoadResult.Loaded, "")]
+    [InlineData(LyricsLoadResult.Instrumental, "此歌曲为没有填词的纯音乐，请您欣赏")]
+    public void 关闭状态提示仍应发布业务结果且默认调用立即提示(LyricsLoadResult result, string expectedStatus)
+    {
+        var coordinator = CreateCoordinator(new CountingLyricsProvider(result), () => Query.Key, 500, 10, [10]);
+        var results = new List<LyricsLoadResult>();
+        var statuses = new List<string>();
+        coordinator.ResultApplied += (_, applied) => results.Add(applied);
+        coordinator.StatusChanged += statuses.Add;
+
+        coordinator.ApplyResult(Query.Key, result, showStatus: false);
+
+        Assert.Equal([result], results);
+        Assert.Empty(statuses);
+
+        coordinator.ApplyResult(Query.Key, result);
+
+        Assert.Equal([result, result], results);
+        Assert.Equal([expectedStatus], statuses);
+    }
+
     [Fact]
     public async Task 暂停期间补抓应重试而非终止()
     {
@@ -75,9 +99,16 @@ public class LyricsRecoveryTests
         coordinator.ResultApplied += (_, _) => Interlocked.Increment(ref resultCount);
         coordinator.StatusChanged += _ => Interlocked.Increment(ref statusCount);
 
-        coordinator.ScheduleRecovery(Query.Key, Query, _ => Task.FromResult(RecoveryProbe.Abort()));
-        await Task.Delay(150);
+        var probeCount = 0;
+        coordinator.ScheduleRecovery(Query.Key, Query, _ =>
+        {
+            probeCount++;
+            return Task.FromResult(RecoveryProbe.Abort());
+        });
+        await coordinator.RecoveryCompletion.WaitAsync(TimeSpan.FromSeconds(2));
 
+        Assert.Equal(1, probeCount);
+        Assert.Equal(0, provider.LoadCount);
         Assert.Equal(0, resultCount);
         Assert.Equal(0, statusCount);
     }
@@ -110,7 +141,7 @@ public class LyricsRecoveryTests
         coordinator.ResultApplied += (_, _) => Interlocked.Increment(ref resultCount);
         coordinator.StatusChanged += statuses.Add;
 
-        var applyTask = coordinator.ApplyCandidateAsync(Query.Key, candidate);
+        var applyTask = coordinator.ApplyCandidateAsync(Query, candidate);
         currentKey = "新歌\u0001新歌手";
         coordinator.Lyrics.InvalidateInFlight();
         gate.SetResult(new LyricsResult(
@@ -134,13 +165,16 @@ public class LyricsRecoveryTests
             idlePollIntervalMs: 10,
             recoveryBackoffMs: [10]);
         var resultCount = 0;
+        var statuses = new List<string>();
         coordinator.ResultApplied += (_, _) => Interlocked.Increment(ref resultCount);
+        coordinator.StatusChanged += statuses.Add;
 
         coordinator.ScheduleRecovery(Query.Key, Query, _ => Task.FromResult(RecoveryProbe.Retry()));
         coordinator.CancelRecovery();
-        await Task.Delay(150);
+        await coordinator.RecoveryCompletion.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Equal(0, resultCount);
+        Assert.Empty(statuses);
     }
 
     [Theory]
@@ -152,7 +186,9 @@ public class LyricsRecoveryTests
         var query = Query with { DurationMs = null };
         var coordinator = CreateCoordinator(provider, () => Query.Key, 1000, 10, [10]);
         var results = new List<LyricsLoadResult>();
+        var statuses = new List<string>();
         coordinator.ResultApplied += (_, result) => results.Add(result);
+        coordinator.StatusChanged += statuses.Add;
         var probeCount = 0;
 
         coordinator.ScheduleRecovery(Query.Key, query, _ => Task.FromResult(RecoveryProbe.Ready(
@@ -162,6 +198,7 @@ public class LyricsRecoveryTests
         Assert.Equal(LyricsLoadResult.Ambiguous, results[0]);
         Assert.Equal(durationBecomesReady ? LyricsLoadResult.Loaded : LyricsLoadResult.Ambiguous, results[^1]);
         Assert.Equal(durationBecomesReady ? ["确定版本"] : [], coordinator.Lyrics.Lines.Select(l => l.Text));
+        Assert.Equal(durationBecomesReady ? ["歌词匹配不确定，可手动选择", ""] : ["歌词匹配不确定，可手动选择"], statuses);
     }
 
     [Fact]
@@ -185,13 +222,85 @@ public class LyricsRecoveryTests
         Assert.All(results, result => Assert.Equal(LyricsLoadResult.Ambiguous, result));
     }
 
-    private sealed class AmbiguousProvider : ILyricsProvider
+    [Fact]
+    public async Task 首次歧义在快速重试确定后应直接清除状态()
     {
+        var coordinator = CreateCoordinator(new AmbiguousProvider(), () => Query.Key, 1000, 10, [10]);
+        var query = Query with { DurationMs = null };
+        var statuses = new List<string>();
+        coordinator.StatusChanged += statuses.Add;
+
+        var initialResult = await coordinator.LoadAsync(query);
+        Assert.Equal(LyricsLoadResult.Ambiguous, initialResult);
+        coordinator.ApplyResult(Query.Key, initialResult, showStatus: false);
+        Assert.Empty(statuses);
+
+        coordinator.ScheduleRecovery(Query.Key, query, _ => Task.FromResult(RecoveryProbe.Ready(Query)), initialResult);
+        await coordinator.RecoveryCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal([""], statuses);
+        Assert.Equal(["确定版本"], coordinator.Lyrics.Lines.Select(line => line.Text));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 任一轮歧义证据不应被后续未找到降级或重复提示(bool initiallyAmbiguous)
+    {
+        ILyricsProvider provider = initiallyAmbiguous
+            ? new CountingLyricsProvider(LyricsLoadResult.NotFound)
+            : new AmbiguousProvider(candidateSearchCount: 1);
+        var query = Query with { DurationMs = null };
+        var coordinator = CreateCoordinator(provider, () => Query.Key, 1000, 10, [10, 10]);
+        var results = new List<LyricsLoadResult>();
+        var statuses = new List<string>();
+        coordinator.ResultApplied += (_, result) => results.Add(result);
+        coordinator.StatusChanged += statuses.Add;
+
+        coordinator.ScheduleRecovery(Query.Key, query, _ => Task.FromResult(RecoveryProbe.Ready(query)),
+            initiallyAmbiguous ? LyricsLoadResult.Ambiguous : LyricsLoadResult.NotFound);
+        await coordinator.RecoveryCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.NotEmpty(results);
+        Assert.All(results, result => Assert.Equal(LyricsLoadResult.Ambiguous, result));
+        Assert.Equal(["歌词匹配不确定，可手动选择"], statuses);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task 有效恢复异常包括非主动取消应发布终态(bool afterQuickRetry, bool unexpectedCancellation)
+    {
+        var query = Query with { DurationMs = null };
+        var coordinator = CreateCoordinator(new AmbiguousProvider(), () => Query.Key, 1000, 10, [10]);
+        var results = new List<LyricsLoadResult>();
+        var statuses = new List<string>();
+        coordinator.ResultApplied += (_, result) => results.Add(result);
+        coordinator.StatusChanged += statuses.Add;
+        var probeCount = 0;
+
+        coordinator.ScheduleRecovery(Query.Key, query, _ =>
+        {
+            if (afterQuickRetry && ++probeCount == 1)
+                return Task.FromResult(RecoveryProbe.Ready(query));
+            throw unexpectedCancellation ? new OperationCanceledException("探测自行取消") : new InvalidOperationException("探测失败");
+        });
+        await coordinator.RecoveryCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(afterQuickRetry ? LyricsLoadResult.Ambiguous : LyricsLoadResult.NotFound, results[^1]);
+        Assert.Equal(afterQuickRetry ? ["歌词匹配不确定，可手动选择"] : ["未找到歌词"], statuses);
+    }
+
+    private sealed class AmbiguousProvider(int candidateSearchCount = int.MaxValue) : ILyricsProvider
+    {
+        private int _searchCount;
         public string Key => "Ambiguous";
         public string Name => "歧义测试源";
         public Task<LyricsResult> LoadAsync(LyricsQuery query) => throw new InvalidOperationException();
         public Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(LyricsQuery query)
-            => Task.FromResult<IReadOnlyList<LyricCandidate>>([
+            => Task.FromResult<IReadOnlyList<LyricCandidate>>(++_searchCount > candidateSearchCount ? [] : [
                 new(Key, Name, "180", Query.Title, Query.Artist, "甲录音", 180000, null),
                 new(Key, Name, "200", Query.Title, Query.Artist, "乙录音", 200000, null)]);
         public Task<LyricsResult> LoadCandidateAsync(LyricCandidate candidate)

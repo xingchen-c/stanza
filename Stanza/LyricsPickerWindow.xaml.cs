@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Stanza.Core.Models;
 using Stanza.Core.Lyrics;
 
@@ -9,7 +10,7 @@ namespace Stanza;
 public partial class LyricsPickerWindow : Window
 {
     private readonly LyricsSelectionContext _context;
-    private readonly Func<LyricsSelectionContext, CancellationToken, Task<IReadOnlyList<LyricCandidate>>> _search;
+    private readonly Func<LyricsSelectionContext, string, string, CancellationToken, Task<IReadOnlyList<LyricCandidate>>> _search;
     private readonly Func<LyricsSelectionContext, LyricCandidate, CancellationToken, Task<bool>> _apply;
     private readonly Func<LyricsSelectionContext, bool> _isCurrent;
     private readonly Func<LyricsSelectionContext, int, CancellationToken, Task<bool>> _setOffset;
@@ -21,10 +22,12 @@ public partial class LyricsPickerWindow : Window
     private bool _closed;
     private bool _stale;
     private bool _loaded;
+    private bool _initialized;
+    private CancellationTokenSource? _searchCancellation;
 
     public LyricsPickerWindow(
         LyricsSelectionContext context,
-        Func<LyricsSelectionContext, CancellationToken, Task<IReadOnlyList<LyricCandidate>>> search,
+        Func<LyricsSelectionContext, string, string, CancellationToken, Task<IReadOnlyList<LyricCandidate>>> search,
         Func<LyricsSelectionContext, LyricCandidate, CancellationToken, Task<bool>> apply,
         Func<LyricsSelectionContext, bool> isCurrent,
         int offsetMs,
@@ -40,6 +43,9 @@ public partial class LyricsPickerWindow : Window
         _setOffset = setOffset;
         _restoreAutomatic = restoreAutomatic;
         TrackText.Text = $"{context.Query.Title} - {context.Query.Artist}";
+        SearchTitleTextBox.Text = context.Query.Title;
+        SearchArtistTextBox.Text = context.Query.Artist;
+        _initialized = true;
         UpdateControls();
         Loaded += async (_, _) => await LoadCandidatesAsync();
         Closed += (_, _) =>
@@ -62,37 +68,43 @@ public partial class LyricsPickerWindow : Window
         UpdateControls();
     }
 
-    private async Task LoadCandidatesAsync()
+    internal async Task LoadCandidatesAsync()
     {
         RefreshTrackContext();
-        if (_busy || _closed || _stale)
+        if (_busy || _searchCancellation is not null || _closed || _stale ||
+            string.IsNullOrWhiteSpace(SearchTitleTextBox.Text))
             return;
 
-        _busy = true;
+        using var searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_cancellation.Token);
+        _searchCancellation = searchCancellation;
+        _loaded = false;
+        _candidates = [];
+        CandidateList.ItemsSource = null;
         StatusText.Text = "正在搜索歌词版本…";
         UpdateControls();
         try
         {
-            var candidates = await _search(_context, _cancellation.Token);
+            var candidates = await _search(_context, SearchTitleTextBox.Text, SearchArtistTextBox.Text, searchCancellation.Token);
             RefreshTrackContext();
-            if (_closed || _stale)
+            if (_closed || _stale || searchCancellation.IsCancellationRequested)
                 return;
 
             _candidates = candidates;
             _loaded = true;
             RefreshCandidates();
         }
-        catch (OperationCanceledException) when (_closed || _stale || _cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (searchCancellation.IsCancellationRequested)
         {
         }
         catch (Exception)
         {
-            if (!_closed && !_stale)
-                StatusText.Text = "搜索失败，请点击“重新搜索”重试。";
+            if (!_closed && !_stale && !searchCancellation.IsCancellationRequested)
+                StatusText.Text = "搜索失败，请点击“搜索”重试。";
         }
         finally
         {
-            _busy = false;
+            if (ReferenceEquals(_searchCancellation, searchCancellation))
+                _searchCancellation = null;
             if (!_closed)
                 UpdateControls();
         }
@@ -170,7 +182,7 @@ public partial class LyricsPickerWindow : Window
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
         RefreshTrackContext();
-        if (_busy || _closed || _stale || CandidateList.SelectedItem is not CandidateView view)
+        if (_busy || _searchCancellation is not null || _closed || _stale || CandidateList.SelectedItem is not CandidateView view)
             return;
 
         _busy = true;
@@ -233,7 +245,7 @@ public partial class LyricsPickerWindow : Window
     private async void RestoreAutomatic_Click(object sender, RoutedEventArgs e)
     {
         RefreshTrackContext();
-        if (_busy || _closed || _stale)
+        if (_busy || _searchCancellation is not null || _closed || _stale)
             return;
 
         _busy = true;
@@ -267,12 +279,15 @@ public partial class LyricsPickerWindow : Window
 
     private void UpdateControls()
     {
-        ApplyButton.IsEnabled = !_busy && !_stale && CandidateList.SelectedItem is CandidateView;
-        RetryButton.IsEnabled = !_busy && !_stale;
-        CandidateList.IsEnabled = !_busy && !_stale;
-        ShowOtherArtistsCheckBox.IsEnabled = !_busy && !_stale;
-        LoadingProgress.Visibility = _busy && !_stale ? Visibility.Visible : Visibility.Collapsed;
-        RestoreAutomaticButton.IsEnabled = !_busy && !_stale;
+        var idle = !_busy && _searchCancellation is null && !_stale;
+        ApplyButton.IsEnabled = idle && CandidateList.SelectedItem is CandidateView;
+        RetryButton.IsEnabled = idle && !string.IsNullOrWhiteSpace(SearchTitleTextBox.Text);
+        SearchTitleTextBox.IsEnabled = !_busy && !_stale;
+        SearchArtistTextBox.IsEnabled = !_busy && !_stale;
+        CandidateList.IsEnabled = idle;
+        ShowOtherArtistsCheckBox.IsEnabled = idle && _loaded;
+        LoadingProgress.Visibility = (_busy || _searchCancellation is not null) && !_stale ? Visibility.Visible : Visibility.Collapsed;
+        RestoreAutomaticButton.IsEnabled = idle;
         DelayButton.IsEnabled = !_stale && _offsetMs > -ILyricsOffsetStore.MaximumOffsetMs;
         AdvanceButton.IsEnabled = !_stale && _offsetMs < ILyricsOffsetStore.MaximumOffsetMs;
         ResetOffsetButton.IsEnabled = !_stale && _offsetMs != 0;
@@ -280,6 +295,31 @@ public partial class LyricsPickerWindow : Window
     }
 
     private async void Retry_Click(object sender, RoutedEventArgs e) => await LoadCandidatesAsync();
+
+    private void SearchTerms_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!_initialized || _closed || _stale)
+            return;
+
+        _searchCancellation?.Cancel();
+        _searchCancellation = null;
+        _loaded = false;
+        _candidates = [];
+        CandidateList.ItemsSource = null;
+        StatusText.Text = string.IsNullOrWhiteSpace(SearchTitleTextBox.Text)
+            ? "请输入歌名后搜索。"
+            : "搜索词已修改，点击“搜索”查看歌词版本。";
+        UpdateControls();
+    }
+
+    private async void SearchTerms_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await LoadCandidatesAsync();
+        }
+    }
 
     private void ShowOtherArtists_Changed(object sender, RoutedEventArgs e) => RefreshCandidates();
 

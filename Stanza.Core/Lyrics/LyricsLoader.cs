@@ -32,7 +32,8 @@ internal sealed class LyricsLoader
 
     /// <summary>搜索并加载歌词；返回加载结果。</summary>
     public async Task<LyricsLoadResult> LoadAsync(
-        LyricsQuery query, int generation, CancellationToken cancellationToken = default)
+        LyricsQuery query, int generation, CancellationToken cancellationToken = default,
+        Func<LyricsQuery>? latestQuery = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // 新歌须清旧词；同曲重试失败时保留已有可用歌词。
@@ -43,12 +44,15 @@ internal sealed class LyricsLoader
         if (await TryLoadCachedAsync(cacheKey, generation, cancellationToken, query.Key) is { } cached)
             return cached;
 
-        var result = await _providerChain.LoadAsync(query, cancellationToken);
+        var result = await _providerChain.LoadAsync(query, cancellationToken, latestQuery);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Status is LyricsLoadResult.NotFound or LyricsLoadResult.Ambiguous)
             return result.Status;
 
         var lines = result.Lines.ToList();
+        // 搜索期间可能补齐时长，写入键必须与实际评分证据一致。
+        if (result.Decision is { } decision)
+            cacheKey = AutomaticCacheKey(decision.QueryFingerprint);
         await CacheAsync(cacheKey, result.Status, lines, generation, manual: false, cancellationToken,
             query.Key, result.Decision);
         cancellationToken.ThrowIfCancellationRequested();
@@ -82,7 +86,10 @@ internal sealed class LyricsLoader
         => $"candidate:{key.Length}:{key}{candidate.SourceKey.Length}:{candidate.SourceKey}{candidate.Id}";
 
     internal static string AutomaticCacheKey(LyricsQuery query)
-        => $"auto:{LyricsCandidateRanker.AlgorithmVersion}:{LyricsCandidateRanker.Fingerprint(query)}";
+        => AutomaticCacheKey(LyricsCandidateRanker.Fingerprint(query));
+
+    private static string AutomaticCacheKey(string fingerprint)
+        => $"auto:{LyricsCandidateRanker.AlgorithmVersion}:{fingerprint}";
 
     internal async Task<LyricsLoadResult?> TryLoadCachedAsync(
         string key, int generation, CancellationToken cancellationToken = default, string? trackKey = null)

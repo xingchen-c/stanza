@@ -1,4 +1,5 @@
 
+using Windows.ApplicationModel;
 using Windows.Media.Control;
 using Stanza.Core.Models;
 using Stanza.Core.Playback;
@@ -16,6 +17,7 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _session;
     private bool _lastSelectionWasEmpty;
+    private IReadOnlyList<string>? _allowedAppIds;
 
     /// <summary>选中的会话变化；null 表示当前模式下没有可用会话。</summary>
     public event Action<PlaybackSelection?>? SelectionChanged;
@@ -26,6 +28,54 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
     public string PlaybackSourceMode { get; private set; } = PlaybackSourceIds.Auto;
 
     public GlobalSystemMediaTransportControlsSession? CurrentSession => _session;
+
+    public IReadOnlyList<PlaybackSourceOption> GetPlaybackSources()
+    {
+        try
+        {
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var options = new List<PlaybackSourceOption>();
+            foreach (var session in _manager?.GetSessions() ?? [])
+            {
+                string aumid;
+                try { aumid = session.SourceAppUserModelId; }
+                catch { continue; }
+                if (string.IsNullOrWhiteSpace(aumid) || !ids.Add(aumid))
+                    continue;
+
+                options.Add(new PlaybackSourceOption(
+                    PlaybackSourceIds.AppPrefix + aumid, GetDisplayName(aumid)));
+            }
+            return options;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"SMTC 播放器发现失败: {ex.Message}");
+            return [];
+        }
+    }
+
+    private static string GetDisplayName(string aumid)
+    {
+        try
+        {
+            var name = AppInfo.GetFromAppUserModelId(aumid)?.DisplayInfo.DisplayName;
+            if (!string.IsNullOrWhiteSpace(name))
+                return name;
+        }
+        catch { }
+
+        var policy = PlaybackSourceRegistry.ResolveBySession(aumid);
+        if (policy.Key != PlaybackSourceIds.AutoFallback)
+            return policy.DisplayName;
+
+        if (aumid.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var start = aumid.LastIndexOfAny(['\\', '/']) + 1;
+            return aumid[start..^4];
+        }
+        return aumid;
+    }
 
     /// <summary>初始化 SMTC 管理器、启动会话刷新并接入当前会话。</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken)
@@ -45,11 +95,12 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
     }
 
     /// <summary>更新播放来源模式并立即重新选择会话。</summary>
-    public void SetPlaybackSource(string? mode)
+    public void SetPlaybackSource(string? mode, IReadOnlyList<string>? allowedAppIds = null)
     {
         PlaybackSourceMode = string.IsNullOrWhiteSpace(mode)
             ? PlaybackSourceIds.Auto
             : mode;
+        _allowedAppIds = allowedAppIds?.ToArray();
         _lastSelectionWasEmpty = false;
         RefreshSelection();
     }
@@ -91,7 +142,8 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
         var selectedIndex = PlaybackSourceSelector.SelectIndex(
             [.. pairs.Select(x => x.Descriptor)],
             PlaybackSourceMode,
-            GetCurrentSessionId(pairs));
+            GetCurrentSessionId(pairs),
+            _allowedAppIds);
 
         if (selectedIndex < 0)
         {

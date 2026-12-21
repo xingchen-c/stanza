@@ -22,10 +22,16 @@ internal sealed class LyricsProviderChain
         _providers = providers;
     }
 
-    public async Task<LyricsResult> LoadAsync(LyricsQuery query, CancellationToken cancellationToken = default)
+    public async Task<LyricsResult> LoadAsync(LyricsQuery query, CancellationToken cancellationToken = default,
+        Func<LyricsQuery>? latestQuery = null)
     {
         var stopwatch = Stopwatch.StartNew();
-        var ranked = await GetCandidatesAsync(query, cancellationToken);
+        var candidates = await SearchAsync(query, cancellationToken);
+        var confirmed = latestQuery?.Invoke() ?? query;
+        if (confirmed.DurationMs != query.DurationMs)
+            AppLog.Info($"歌词评分时长更新: {query.DurationMs?.ToString() ?? "?"}ms → {confirmed.DurationMs}ms");
+        query = confirmed;
+        var ranked = LyricsCandidateRanker.Rank(candidates, query);
         var decision = LyricsCandidateRanker.Decide(ranked, query);
         AppLog.Info($"歌词决策: '{query.Title}' / {query.Artist} 时长={query.DurationMs?.ToString() ?? "?"}ms " +
                     $"候选={ranked.Count} 结果={decision.Status} 偏好={query.PreferredSourceKey ?? "中立"}");
@@ -77,6 +83,9 @@ internal sealed class LyricsProviderChain
 
     public async Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(
         LyricsQuery query, CancellationToken cancellationToken = default)
+        => LyricsCandidateRanker.Rank(await SearchAsync(query, cancellationToken), query);
+
+    private async Task<IEnumerable<LyricCandidate>> SearchAsync(LyricsQuery query, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var budget = _providerBudget < _totalBudget ? _providerBudget : _totalBudget;
@@ -99,7 +108,7 @@ internal sealed class LyricsProviderChain
         });
         var results = await Task.WhenAll(searches);
         cancellationToken.ThrowIfCancellationRequested();
-        return LyricsCandidateRanker.Rank(results.SelectMany(x => x), query);
+        return results.SelectMany(x => x);
     }
 
     public async Task<LyricsResult> LoadCandidateAsync(

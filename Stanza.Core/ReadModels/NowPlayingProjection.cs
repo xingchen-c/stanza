@@ -35,13 +35,14 @@ internal sealed class NowPlayingProjection
         _playback.Switch.IsSwitching, _playback.Sample,
         _lyrics.LinesKey == _playback.CurrentKey && _playback.NowPlaying?.Key == _playback.CurrentKey
             ? _lyrics.Lines : EmptyLines,
-        _lyrics.Generation, _offsets.Get(_playback.CurrentKey), _playback.Status, _cover.Data);
+        _lyrics.Generation, _offsets.Get(_playback.CurrentKey, _playback.Requests.CorrectionKey),
+        _playback.Status, _cover.Data);
 }
 
 /// <summary>只读投影和当前选择身份；网络搜索只返回候选，不改变当前歌词。</summary>
 internal sealed class NowPlayingQueries(
     NowPlayingProjection projection, PlaybackContext playback, LyricsLoader loader, ILyricsOffsetStore offsets,
-    WorkflowTasks tasks) : INowPlayingQueries
+    WorkflowTasks tasks, IPlaybackGateway gateway) : INowPlayingQueries
 {
     public event Action<NowPlayingSnapshot>? Changed
     {
@@ -49,18 +50,39 @@ internal sealed class NowPlayingQueries(
         remove => projection.Changed -= value;
     }
     public NowPlayingSnapshot GetSnapshot() => projection.Current;
+    public IReadOnlyList<PlaybackSourceOption> GetPlaybackSources() => gateway.GetPlaybackSources();
     public LyricsSelectionContext? CreateLyricsSelectionContext() => playback.Requests.CreateContext();
     public bool IsLyricsSelectionCurrent(LyricsSelectionContext context) => playback.Requests.IsSelectionCurrent(context);
-    public int GetLyricOffset(LyricsSelectionContext context) => offsets.Get(context.Key);
+    public int GetLyricOffset(LyricsSelectionContext context) => offsets.Get(context.Key, context.Query.CorrectionKey);
     public Task<IReadOnlyList<LyricCandidate>> GetLyricCandidatesAsync(LyricsSelectionContext context, CancellationToken cancellationToken = default)
-        => tasks.Track(SearchAsync(context, cancellationToken));
+        => GetLyricCandidatesAsync(context, context.Query.Title, context.Query.Artist, cancellationToken);
 
-    private async Task<IReadOnlyList<LyricCandidate>> SearchAsync(LyricsSelectionContext context, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<LyricCandidate>> GetLyricCandidatesAsync(
+        LyricsSelectionContext context, string title, string artist, CancellationToken cancellationToken = default)
+        => tasks.Track(SearchAsync(context, CreateSearchQuery(context.Query, title, artist), cancellationToken));
+
+    internal static LyricsQuery CreateSearchQuery(LyricsQuery original, string title, string artist)
+    {
+        title = title.Trim();
+        artist = artist.Trim();
+        var originalSearch = title == original.Title.Trim() && artist == original.Artist.Trim();
+        return original with
+        {
+            Title = title,
+            Artist = artist,
+            // 修正搜索词后，原媒体元数据中的专辑和时长不再是可信的匹配依据。
+            Album = originalSearch ? original.Album : null,
+            DurationMs = originalSearch ? original.DurationMs : null
+        };
+    }
+
+    private async Task<IReadOnlyList<LyricCandidate>> SearchAsync(
+        LyricsSelectionContext context, LyricsQuery query, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token);
         linked.Token.ThrowIfCancellationRequested();
-        if (!IsLyricsSelectionCurrent(context)) return [];
-        var candidates = await loader.GetCandidatesAsync(context.Query, linked.Token);
+        if (query.Title.Length == 0 || !IsLyricsSelectionCurrent(context)) return [];
+        var candidates = await loader.GetCandidatesAsync(query, linked.Token);
         linked.Token.ThrowIfCancellationRequested();
         // await 期间可能已切歌，入口校验通过不代表回包仍属于当前选择。
         return IsLyricsSelectionCurrent(context) ? candidates : [];

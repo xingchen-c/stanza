@@ -18,10 +18,15 @@ internal interface INowPlayingQueries
     /// <summary>在状态调度上下文中通知；订阅者只更新展示，关闭窗口时退订。</summary>
     event Action<NowPlayingSnapshot>? Changed;
     NowPlayingSnapshot GetSnapshot();
+    /// <summary>按需读取当前检测到的播放器，供设置选择监听来源。</summary>
+    IReadOnlyList<PlaybackSourceOption> GetPlaybackSources();
     /// <summary>固定本次选择的曲目身份；无会话或元数据不可用时返回 null。</summary>
     LyricsSelectionContext? CreateLyricsSelectionContext();
     bool IsLyricsSelectionCurrent(LyricsSelectionContext context);
     /// <summary>搜索期间切歌则丢弃结果；等待同时受窗口取消和应用退出控制。</summary>
     Task<IReadOnlyList<LyricCandidate>> GetLyricCandidatesAsync(LyricsSelectionContext context, CancellationToken cancellationToken = default);
+    /// <summary>以修正后的歌名和歌手搜索，选择身份仍属于原曲。</summary>
+    Task<IReadOnlyList<LyricCandidate>> GetLyricCandidatesAsync(
+        LyricsSelectionContext context, string title, string artist, CancellationToken cancellationToken = default);
     int GetLyricOffset(LyricsSelectionContext context);
 }

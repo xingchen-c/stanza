@@ -4,7 +4,7 @@ namespace Stanza.Composition;
 internal sealed class WindowFactory(ICommandBus commands, INowPlayingQueries queries, ISettingsStore settings, IAutoStart autoStart)
 {
     public MainWindow CreateMainWindow() => new(commands, queries, this, settings);
-    public SettingsWindow CreateSettingsWindow(AppSettings current) => new(current, settings, autoStart);
+    public SettingsWindow CreateSettingsWindow(AppSettings current) => new(current, settings, autoStart, queries.GetPlaybackSources);
     public LyricsPickerWindow CreateLyricsPicker(LyricsSelectionContext context) => new(
         context, queries.GetLyricCandidatesAsync,
         (selection, candidate, token) => commands.SendAsync(new ApplyLyricsCandidate(selection, candidate), token),

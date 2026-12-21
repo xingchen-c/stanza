@@ -286,6 +286,7 @@
                             <Grid Margin="12,0,30,0" IsHitTestVisible="False">
                                 <ContentPresenter Content="{TemplateBinding SelectionBoxItem}"
                                                   ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                  ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                                   VerticalAlignment="Center" />
                             </Grid>
                             <TextBlock Text="&#xE70D;"
@@ -318,6 +319,9 @@
                             </Trigger>
                             <Trigger Property="IsDropDownOpen" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="{StaticResource ControlPressedBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource TextPrimaryBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -569,6 +573,45 @@
                 </StackPanel>
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
+                        <Grid MinHeight="54" Margin="16,8,16,4">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="监听播放器" FontSize="14" Foreground="{StaticResource TextPrimaryBrush}"
+                                       VerticalAlignment="Center" />
+                            <ComboBox Grid.Row="1" x:Name="PlaybackSourceCombo" Style="{StaticResource FluentComboBox}"
+                                      Margin="0,6,0,0" DisplayMemberPath="DisplayName" SelectedValuePath="Id"
+                                      AutomationProperties.Name="监听播放器" />
+                        </Grid>
+
+                        <Border Style="{StaticResource RowDivider}" />
+
+                        <Grid Style="{StaticResource SwitchRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="播放器白名单" FontSize="14" Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock Text="仅自动模式生效" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="1" x:Name="PlaybackWhitelistCheck"
+                                          Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel x:Name="PlaybackWhitelistPanel" Margin="16,0,16,10">
+                            <Grid Margin="0,0,0,4">
+                                <TextBlock Text="未勾选时不监听" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                <Button x:Name="RefreshPlaybackSourcesButton" Content="刷新" Style="{StaticResource GhostButton}"
+                                        MinWidth="0" Padding="10,4" HorizontalAlignment="Right" Click="RefreshPlaybackSources_Click" />
+                            </Grid>
+                            <StackPanel x:Name="PlaybackWhitelistOptions" />
+                            <TextBlock x:Name="PlaybackWhitelistEmpty" Text="暂无检测到的播放器" FontSize="12"
+                                       Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4" />
+                        </StackPanel>
+
+                        <Border Style="{StaticResource RowDivider}" />
+
                         <Grid Style="{StaticResource SwitchRow}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

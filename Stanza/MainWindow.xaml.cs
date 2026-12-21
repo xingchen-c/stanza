@@ -90,6 +90,10 @@ public partial class MainWindow
         _showMediaControls = _settings.ShowMediaControls;
         ApplyLyricAppearance();
         AppLog.ApplyLevel(_settings.LogLevel);
+        _ = _commands.SendAsync(new SelectPlaybackSource(_settings.PlaybackSourceId,
+            _settings.PlaybackSourceWhitelistEnabled
+                ? _settings.PlaybackSourceWhitelist.Select(source => source.Id).ToArray()
+                : null));
         _ = _commands.SendAsync(new SetMediaControls(_showMediaControls));
 
         _queries.Changed += OnSnapshotChanged;
@@ -822,6 +826,10 @@ public partial class MainWindow
     /// <summary>保存设置后重应用：字号/颜色/点击穿透/媒体区等</summary>
     private void ApplySettings()
     {
+        _ = _commands.SendAsync(new SelectPlaybackSource(_settings.PlaybackSourceId,
+            _settings.PlaybackSourceWhitelistEnabled
+                ? _settings.PlaybackSourceWhitelist.Select(source => source.Id).ToArray()
+                : null));
         _taskbar.ApplySettings(_settings);
         _clickThrough = _settings.ClickThrough;
         _showMediaControls = _settings.ShowMediaControls;

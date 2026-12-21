@@ -1,5 +1,11 @@
 using Stanza.Core.Models;
 using Stanza.Core.Lyrics;
+using Stanza.Core.ReadModels;
+using Stanza.Core.Messaging;
+using Stanza.Tests.TestDoubles;
+using Microsoft.Extensions.DependencyInjection;
+using System.Windows;
+using System.Windows.Controls;
 using Xunit;
 
 namespace Stanza.Tests;
@@ -7,6 +13,235 @@ namespace Stanza.Tests;
 public class LyricsSelectionTests
 {
     private static readonly LyricsQuery Query = new("当前歌曲", "歌手", 180000);
+
+    [Theory]
+    [InlineData("当前歌曲", "歌手", true)]
+    [InlineData(" 当前歌曲 ", " 歌手 ", true)]
+    [InlineData("修正歌曲", "歌手", false)]
+    [InlineData("当前歌曲", "修正歌手", false)]
+    [InlineData("当前歌曲", "", false)]
+    public void 修正搜索词只在原查询时保留专辑和时长(string title, string artist, bool originalSearch)
+    {
+        var original = Query with { Album = "原专辑", PreferredSourceKey = "qq" };
+        var search = NowPlayingQueries.CreateSearchQuery(original, title, artist);
+
+        Assert.Equal(title.Trim(), search.Title);
+        Assert.Equal(artist.Trim(), search.Artist);
+        Assert.Equal(originalSearch ? original.Album : null, search.Album);
+        Assert.Equal(originalSearch ? original.DurationMs : null, search.DurationMs);
+        Assert.Equal(original.PreferredSourceKey, search.PreferredSourceKey);
+        Assert.Equal("当前歌曲", original.Title);
+    }
+
+    [Fact]
+    public async Task 纠错搜索按新词过滤而手选偏移和恢复仍绑定原曲()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var context = fixture.Queries.CreateLyricsSelectionContext()!;
+        LyricsQuery? searched = null;
+        fixture.Provider.Search = query =>
+        {
+            searched = query;
+            return Task.FromResult<IReadOnlyList<LyricCandidate>>([
+                TestLyricsProvider.Candidate(query),
+                TestLyricsProvider.Candidate(context.Query),
+                TestLyricsProvider.Candidate(query with { Title = "完全无关的歌" })]);
+        };
+
+        var candidates = await fixture.StateDispatcher.InvokeAsync(() =>
+            fixture.Queries.GetLyricCandidatesAsync(context, " 修正歌曲 ", " 修正歌手 "));
+        var filtered = LyricsPickerWindow.FilterCandidates(candidates, false);
+
+        var candidate = Assert.Single(filtered);
+        Assert.Equal("修正歌曲", candidate.Title);
+        Assert.Equal("修正歌手", candidate.Artist);
+        Assert.Null(searched!.Album);
+        Assert.Null(searched.DurationMs);
+        Assert.Equal(context.Query.PreferredSourceKey, searched.PreferredSourceKey);
+        Assert.True(fixture.Queries.IsLyricsSelectionCurrent(context));
+        Assert.Equal(context.Query.Title, fixture.Queries.GetSnapshot().CurrentTitle);
+        Assert.True(await fixture.Commands.SendAsync(new SetLyricOffset(context, 300)));
+        fixture.Provider.Load = selected => Task.FromResult(Result(selected.Title));
+        Assert.True(await fixture.Commands.SendAsync(new ApplyLyricsCandidate(context, candidate)));
+        var choices = fixture.Container.GetRequiredService<ILyricsChoiceStore>();
+        var cache = fixture.Container.GetRequiredService<ILyricsCacheStore>();
+        var reloaded = new LyricsWorkflow(cache, choices, () => context.Key, fixture.Provider);
+        Assert.Equal(LyricsLoadResult.Loaded, await reloaded.LoadAsync(context.Query));
+        Assert.Equal("修正歌曲", reloaded.Lyrics.Lines.Single().Text);
+
+        fixture.Provider.Search = query =>
+        {
+            searched = query;
+            return Task.FromResult<IReadOnlyList<LyricCandidate>>([TestLyricsProvider.Candidate(query)]);
+        };
+        Assert.True(await fixture.Commands.SendAsync(new RestoreAutomaticLyrics(context)));
+        Assert.Equal(context.Query, searched);
+        var restored = new LyricsWorkflow(cache, choices, () => context.Key, fixture.Provider);
+        Assert.Equal(LyricsLoadResult.Loaded, await restored.LoadAsync(context.Query));
+        Assert.Equal(context.Query.Title, restored.Lyrics.Lines.Single().Text);
+        Assert.Equal(300, fixture.Queries.GetSnapshot().LyricOffsetMs);
+    }
+
+    [Fact]
+    public async Task 纠错查询空歌名和过期上下文不发起搜索()
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var context = fixture.Queries.CreateLyricsSelectionContext()!;
+        var searches = 0;
+        fixture.Provider.Search = query =>
+        {
+            searches++;
+            return Task.FromResult<IReadOnlyList<LyricCandidate>>([TestLyricsProvider.Candidate(query)]);
+        };
+        Assert.Empty(await fixture.StateDispatcher.InvokeAsync(() =>
+            fixture.Queries.GetLyricCandidatesAsync(context, "   ", "歌手")));
+        Assert.Equal(0, searches);
+        await fixture.InStateAsync(() => fixture.Gateway.Select(new TestPlaybackSession { Title = "下一首" }));
+        var before = searches;
+        Assert.Empty(await fixture.StateDispatcher.InvokeAsync(() =>
+            fixture.Queries.GetLyricCandidatesAsync(context, "修正歌曲", "歌手")));
+        Assert.Equal(before, searches);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 纠错查询等待期间切歌或取消不交付候选(bool cancel)
+    {
+        await using var fixture = new ArchitectureFixture();
+        await fixture.StartAsync();
+        var context = fixture.Queries.CreateLyricsSelectionContext()!;
+        var result = new TaskCompletionSource<IReadOnlyList<LyricCandidate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Search = _ => { started.SetResult(); return result.Task; };
+        using var cancellation = new CancellationTokenSource();
+        var search = fixture.StateDispatcher.InvokeAsync(() =>
+            fixture.Queries.GetLyricCandidatesAsync(context, "修正歌曲", "歌手", cancellation.Token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        if (cancel)
+        {
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search);
+        }
+        else
+        {
+            fixture.Provider.Search = query => Task.FromResult<IReadOnlyList<LyricCandidate>>([TestLyricsProvider.Candidate(query)]);
+            await fixture.InStateAsync(() => fixture.Gateway.Select(new TestPlaybackSession { Title = "下一首" }));
+        }
+        result.SetResult([TestLyricsProvider.Candidate(context.Query with { Title = "修正歌曲" })]);
+        if (!cancel)
+            Assert.Empty(await search);
+    }
+
+    [Fact]
+    public async Task 选词窗口改词取消旧搜索并丢弃晚到结果且应用仍传原上下文()
+    {
+        await using var fixture = new ArchitectureFixture();
+        var context = new LyricsSelectionContext(Query, 1);
+        var first = new TaskCompletionSource<IReadOnlyList<LyricCandidate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<IReadOnlyList<LyricCandidate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searches = new List<(LyricsSelectionContext Context, string Title, string Artist, CancellationToken Token)>();
+        LyricsSelectionContext? appliedContext = null;
+        LyricCandidate? appliedCandidate = null;
+        LyricsPickerWindow window = null!;
+        Task firstSearch = Task.CompletedTask;
+        Task secondSearch = Task.CompletedTask;
+        try
+        {
+            await fixture.InStateAsync(() =>
+            {
+                window = new(context, (selection, title, artist, token) =>
+                {
+                    searches.Add((selection, title, artist, token));
+                    return searches.Count == 1 ? first.Task : second.Task;
+                }, (selection, candidate, _) =>
+                {
+                    appliedContext = selection;
+                    appliedCandidate = candidate;
+                    return Task.FromResult(false);
+                }, _ => true, 0, (_, _, _) => Task.FromResult(true), (_, _) => Task.FromResult(true));
+                firstSearch = window.LoadCandidatesAsync();
+                ((TextBox)window.FindName("SearchTitleTextBox")).Text = "修正歌曲";
+                ((TextBox)window.FindName("SearchArtistTextBox")).Text = "修正歌手";
+                Assert.True(searches[0].Token.IsCancellationRequested);
+                Assert.False(((Button)window.FindName("ApplyButton")).IsEnabled);
+                secondSearch = window.LoadCandidatesAsync();
+            });
+            var corrected = Candidate with { Title = "修正歌曲", Artist = "修正歌手" };
+            second.SetResult([corrected]);
+            await secondSearch.WaitAsync(TimeSpan.FromSeconds(3));
+            first.SetResult([Candidate]);
+            await firstSearch.WaitAsync(TimeSpan.FromSeconds(3));
+            await fixture.InStateAsync(() =>
+            {
+                Assert.Equal("修正歌曲", searches[1].Title);
+                Assert.Equal("修正歌手", searches[1].Artist);
+                Assert.All(searches, search => Assert.Same(context, search.Context));
+                Assert.Single(((ListBox)window.FindName("CandidateList")).Items);
+                ((Button)window.FindName("ApplyButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Same(context, appliedContext);
+                Assert.Same(corrected, appliedCandidate);
+                ((TextBox)window.FindName("SearchTitleTextBox")).Text = "   ";
+                Assert.False(((Button)window.FindName("RetryButton")).IsEnabled);
+                Assert.Empty(((ListBox)window.FindName("CandidateList")).Items);
+                Assert.False(((Button)window.FindName("ApplyButton")).IsEnabled);
+            });
+            await fixture.StateDispatcher.InvokeAsync(() => window.LoadCandidatesAsync());
+            Assert.Equal(2, searches.Count);
+        }
+        finally
+        {
+            await fixture.InStateAsync(() => window?.Close());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task 选词窗口关闭或原曲过期会取消纠错搜索且忽略晚到结果(bool close)
+    {
+        await using var fixture = new ArchitectureFixture();
+        var result = new TaskCompletionSource<IReadOnlyList<LyricCandidate>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = true;
+        var token = CancellationToken.None;
+        LyricsPickerWindow window = null!;
+        Task search = Task.CompletedTask;
+        try
+        {
+            await fixture.InStateAsync(() =>
+            {
+                window = new(new(Query, 1), (_, _, _, cancellation) =>
+                {
+                    token = cancellation;
+                    return result.Task;
+                }, (_, _, _) => Task.FromResult(false), _ => current, 0,
+                    (_, _, _) => Task.FromResult(true), (_, _) => Task.FromResult(true));
+                ((TextBox)window.FindName("SearchTitleTextBox")).Text = "修正歌曲";
+                search = window.LoadCandidatesAsync();
+                if (close)
+                    window.Close();
+                else
+                {
+                    current = false;
+                    window.RefreshTrackContext();
+                    Assert.False(((Button)window.FindName("RetryButton")).IsEnabled);
+                    Assert.False(((TextBox)window.FindName("SearchTitleTextBox")).IsEnabled);
+                }
+                Assert.True(token.IsCancellationRequested);
+            });
+            result.SetResult([Candidate with { Title = "修正歌曲" }]);
+            await search.WaitAsync(TimeSpan.FromSeconds(3));
+            await fixture.InStateAsync(() => Assert.Empty(((ListBox)window.FindName("CandidateList")).Items));
+        }
+        finally
+        {
+            if (!close)
+                await fixture.InStateAsync(() => window?.Close());
+        }
+    }
 
     [Fact]
     public async Task 同曲迟到自动结果不能覆盖手选行和缓存且记忆可离线读取()
@@ -17,7 +252,7 @@ public class LyricsSelectionTests
         var coordinator = new LyricsWorkflow(store, choices, () => Query.Key, provider);
         var automatic = coordinator.LoadAsync(Query);
         await provider.AutoStarted.Task;
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate);
         provider.Manual.SetResult(Result("手选"));
         Assert.True(await manual);
         provider.Auto.SetResult(Result("自动旧词"));
@@ -73,7 +308,7 @@ public class LyricsSelectionTests
         coordinator.StatusChanged += statuses.Add;
         coordinator.ResultApplied += (_, _) => applied++;
         using var cts = new CancellationTokenSource();
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate, cts.Token);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate, cts.Token);
         cts.Cancel();
         provider.Manual.SetResult(Result("迟到"));
         Assert.False(await manual);
@@ -107,9 +342,9 @@ public class LyricsSelectionTests
         var provider = new Provider();
         var coordinator = new LyricsWorkflow(store, new InMemoryLyricsChoiceStore(), () => Query.Key, provider);
         await coordinator.LoadAsync(Query);
-        Assert.False(await coordinator.ApplyCandidateAsync("旧key", Candidate));
+        Assert.False(await coordinator.ApplyCandidateAsync(Query with { Title = "旧歌" }, Candidate));
         Assert.Equal(0, provider.CandidateLoads);
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate);
         provider.Manual.SetResult(new(LyricsLoadResult.NotFound, []));
         Assert.False(await manual);
         Assert.Equal("可用词", coordinator.Lyrics.Lines.Single().Text);
@@ -131,7 +366,7 @@ public class LyricsSelectionTests
         var automatic = coordinator.LoadAsync(Query);
         await provider.AutoStarted.Task;
         using var cts = new CancellationTokenSource();
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate, cts.Token);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate, cts.Token);
 
         if (automaticFinishesFirst)
         {
@@ -163,7 +398,7 @@ public class LyricsSelectionTests
         var provider = new Provider();
         var coordinator = new LyricsWorkflow(new Cache(), new InMemoryLyricsChoiceStore(), () => key, provider);
         var automatic = coordinator.LoadAsync(Query);
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate);
         key = "下一首";
         coordinator.Lyrics.InvalidateInFlight();
         provider.Manual.SetResult(new(LyricsLoadResult.NotFound, []));
@@ -189,7 +424,7 @@ public class LyricsSelectionTests
             return probe.Task;
         });
         await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate);
         provider.Manual.SetResult(Result("手选"));
         Assert.True(await manual);
         probe.SetResult(RecoveryProbe.Ready(Query));
@@ -224,7 +459,7 @@ public class LyricsSelectionTests
         var choices = new InMemoryLyricsChoiceStore();
         var provider = new Provider();
         var coordinator = new LyricsWorkflow(store, choices, () => Query.Key, provider);
-        var manual = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var manual = coordinator.ApplyCandidateAsync(Query, Candidate);
         provider.Manual.SetResult(new(LyricsLoadResult.Instrumental, []));
         Assert.True(await manual);
         Assert.False(choices.TryGet(Query.Key, out _));
@@ -238,9 +473,9 @@ public class LyricsSelectionTests
         var choices = new InMemoryLyricsChoiceStore();
         var store = new Cache();
         var coordinator = new LyricsWorkflow(store, choices, () => Query.Key, provider);
-        var first = coordinator.ApplyCandidateAsync(Query.Key, Candidate);
+        var first = coordinator.ApplyCandidateAsync(Query, Candidate);
         var secondCandidate = Candidate with { Id = "2" };
-        var second = coordinator.ApplyCandidateAsync(Query.Key, secondCandidate);
+        var second = coordinator.ApplyCandidateAsync(Query, secondCandidate);
         provider.Second.SetResult(Result("后发"));
         Assert.True(await second);
         provider.First.SetResult(Result("先发"));

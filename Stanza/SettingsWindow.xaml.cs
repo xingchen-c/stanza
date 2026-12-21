@@ -19,9 +19,13 @@ public partial class SettingsWindow
     private readonly IAutoStart _autoStart;
     private readonly AppSettings _baseSettings;
     private readonly SettingsViewModel _viewModel;
+    private readonly Func<IReadOnlyList<PlaybackSourceOption>> _getPlaybackSources;
+    private IReadOnlyList<PlaybackSourceOption> _detectedPlaybackSources = [];
+    private bool _refreshingPlaybackSources;
 
     /// <summary>用当前设置初始化窗口，并把控件事件绑定到实时预览与保存流程。</summary>
-    public SettingsWindow(AppSettings settings, ISettingsStore settingsStore, IAutoStart autoStart)
+    public SettingsWindow(AppSettings settings, ISettingsStore settingsStore, IAutoStart autoStart,
+        Func<IReadOnlyList<PlaybackSourceOption>> getPlaybackSources)
     {
         InitializeComponent();
         _settingsStore = settingsStore;
@@ -29,12 +33,16 @@ public partial class SettingsWindow
         SourceInitialized += (_, _) => TryEnableMica();
         _baseSettings = settings;
         _viewModel = SettingsViewModel.FromSettings(settings);
+        _getPlaybackSources = getPlaybackSources;
+        RefreshPlaybackSources();
+        PlaybackSourceCombo.DropDownOpened += (_, _) => RefreshPlaybackSources();
 
         // ToggleSwitch 旋钮动画由代码驱动（XAML 模板触发器无法解析模板内名称）
         WireToggleAnimation(FluentFlyoutCheck);
         WireToggleAnimation(IndependentCheck);
         WireToggleAnimation(AutoWidthCheck);
         WireToggleAnimation(MediaControlsCheck);
+        WireToggleAnimation(PlaybackWhitelistCheck);
         WireToggleAnimation(HideOnPauseCheck);
         WireToggleAnimation(ClickThroughCheck);
         WireToggleAnimation(AutoStartCheck);
@@ -45,6 +53,8 @@ public partial class SettingsWindow
         MediaControlsCheck.IsChecked = settings.ShowMediaControls;
         HideOnPauseCheck.IsChecked = settings.HideOnPause;
         AutoStartCheck.IsChecked = settings.AutoStart;
+        PlaybackWhitelistCheck.IsChecked = settings.PlaybackSourceWhitelistEnabled;
+        UpdatePlaybackWhitelistState();
         FluentFlyoutCheck.IsChecked = settings.TaskbarLocatorWhitelist
             .Any(k => string.Equals(k, "FluentFlyout", StringComparison.OrdinalIgnoreCase));
         IndependentCheck.IsChecked = settings.TaskbarLocatorWhitelist
@@ -107,7 +117,7 @@ public partial class SettingsWindow
     {
         var settings = BuildSettings();
 
-        // 白名单至少勾选一项：全不勾会导致定位没有依据，禁止保存
+        // 任务栏定位白名单至少勾选一项：全不勾会导致定位没有依据，禁止保存
         if (!_viewModel.IsValid)
         {
             MessageBox.Show(this, "至少勾选一种任务栏定位方式。", "Stanza",
@@ -156,7 +166,7 @@ public partial class SettingsWindow
         _viewModel.AnimationSpeed = (AnimationCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Normal";
     }
 
-    /// <summary>任一设置项变化时触发预览（白名单为空属于无效状态，跳过）</summary>
+    /// <summary>任一设置项变化时触发预览（任务栏定位白名单为空属于无效状态，跳过）</summary>
     private void OnPreviewChanged()
     {
         var settings = BuildSettings();
@@ -176,6 +186,20 @@ public partial class SettingsWindow
         DirectionCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         CompatibilityCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         AnimationCombo.SelectionChanged += (_, _) => OnPreviewChanged();
+        PlaybackSourceCombo.SelectionChanged += (_, _) =>
+        {
+            if (_refreshingPlaybackSources || PlaybackSourceCombo.SelectedItem is not PlaybackSourceOption selected)
+                return;
+
+            _viewModel.PlaybackSourceId = selected.Id;
+            _viewModel.PlaybackSourceName = selected.Id == "Auto" ? "" :
+                _detectedPlaybackSources.FirstOrDefault(option => option.Id == selected.Id)?.DisplayName
+                ?? _viewModel.PlaybackSourceName;
+            UpdatePlaybackWhitelistState();
+            OnPreviewChanged();
+        };
+        PlaybackWhitelistCheck.Checked += (_, _) => PlaybackWhitelistChanged();
+        PlaybackWhitelistCheck.Unchecked += (_, _) => PlaybackWhitelistChanged();
 
         WireTogglePreview(ClickThroughCheck);
         WireTogglePreview(MediaControlsCheck);
@@ -184,6 +208,65 @@ public partial class SettingsWindow
         WireTogglePreview(FluentFlyoutCheck);
         WireTogglePreview(IndependentCheck);
         WireTogglePreview(AutoWidthCheck);
+    }
+
+    private void RefreshPlaybackSources()
+    {
+        _refreshingPlaybackSources = true;
+        try
+        {
+            _detectedPlaybackSources = _getPlaybackSources();
+            PlaybackSourceCombo.ItemsSource = _viewModel.BuildPlaybackSourceOptions(_detectedPlaybackSources);
+            PlaybackSourceCombo.SelectedValue = _viewModel.PlaybackSourceId;
+            PlaybackWhitelistOptions.Children.Clear();
+            var options = _detectedPlaybackSources.Concat(_viewModel.PlaybackSourceWhitelist
+                .Where(saved => !_detectedPlaybackSources.Any(option => option.Id == saved.Id)));
+            foreach (var option in options)
+            {
+                var detected = _detectedPlaybackSources.Any(item => item.Id == option.Id);
+                var check = new CheckBox
+                {
+                    Content = detected ? option.DisplayName : $"{option.DisplayName}（未运行）",
+                    Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                    FontSize = 13,
+                    Margin = new Thickness(0, 5, 0, 5),
+                    IsChecked = _viewModel.PlaybackSourceWhitelist.Any(saved => saved.Id == option.Id)
+                };
+                check.Checked += (_, _) =>
+                {
+                    _viewModel.PlaybackSourceWhitelist.Add(option);
+                    OnPreviewChanged();
+                };
+                check.Unchecked += (_, _) =>
+                {
+                    _viewModel.PlaybackSourceWhitelist.RemoveAll(saved => saved.Id == option.Id);
+                    OnPreviewChanged();
+                };
+                PlaybackWhitelistOptions.Children.Add(check);
+            }
+            PlaybackWhitelistEmpty.Visibility = PlaybackWhitelistOptions.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _refreshingPlaybackSources = false;
+        }
+    }
+
+    private void RefreshPlaybackSources_Click(object sender, RoutedEventArgs e) => RefreshPlaybackSources();
+
+    private void PlaybackWhitelistChanged()
+    {
+        _viewModel.PlaybackSourceWhitelistEnabled = PlaybackWhitelistCheck.IsChecked == true;
+        UpdatePlaybackWhitelistState();
+        OnPreviewChanged();
+    }
+
+    private void UpdatePlaybackWhitelistState()
+    {
+        var automatic = _viewModel.PlaybackSourceId == "Auto";
+        PlaybackWhitelistCheck.IsEnabled = automatic;
+        PlaybackWhitelistPanel.Visibility = PlaybackWhitelistCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PlaybackWhitelistPanel.IsEnabled = automatic;
     }
 
     private void WireTogglePreview(ToggleButton toggle)

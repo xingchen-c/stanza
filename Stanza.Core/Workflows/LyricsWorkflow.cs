@@ -13,6 +13,7 @@ internal sealed class LyricsWorkflow
 
     private readonly ILyricsChoiceStore _choiceStore;
     private readonly WorkflowTasks? _tasks;
+    private readonly MediaRequestIdentity? _requests;
     private readonly Func<string> _currentKey;
     private readonly int[] _recoveryBackoffMs;
     private readonly int _recoveryLifetimeMs;
@@ -62,6 +63,7 @@ internal sealed class LyricsWorkflow
         _idlePollIntervalMs = DefaultIdlePollIntervalMs;
         _recoveryBackoffMs = DefaultRecoveryBackoffMs;
         _tasks = tasks;
+        _requests = playback.Requests;
     }
 
     public LyricsLoader Lyrics { get; }
@@ -80,7 +82,8 @@ internal sealed class LyricsWorkflow
         LyricsQuery query, int generation, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_choiceStore.TryGet(query.Key, out var choice) && choice is not null)
+        var revision = _requests?.Revision;
+        if (FindChoice(query) is { } choice)
         {
             // 旧版普通曲目缓存可能仍是错误自动歌词，只信任明确属于此候选的缓存。
             if (await Lyrics.TryLoadCachedAsync(
@@ -96,16 +99,43 @@ internal sealed class LyricsWorkflow
             AppLog.Warn("记忆的歌词候选加载失败，退回自动匹配");
         }
 
-        return await Lyrics.LoadAsync(query, generation, cancellationToken);
+        return await Lyrics.LoadAsync(query, generation, cancellationToken,
+            latestQuery: () => LatestConfirmedQuery(query, generation, revision));
+    }
+
+    private LyricsQuery LatestConfirmedQuery(LyricsQuery query, int generation, long? revision)
+    {
+        if (IsCurrent(query.Key, generation, CancellationToken.None) &&
+            _requests?.CreateContext() is { } current && current.Revision == revision &&
+            current.Query.CorrectionKey == query.CorrectionKey && current.Query.DurationMs is { } durationMs)
+        {
+            var latestQuery = query with { DurationMs = durationMs };
+            _lastQuery = latestQuery;
+            return latestQuery;
+        }
+
+        return query;
+    }
+
+    private LyricCandidate? FindChoice(LyricsQuery query)
+        => _choiceStore.TryGet(query.CorrectionKey, out var choice) ? choice : FindLegacyChoice(query);
+
+    private LyricCandidate? FindLegacyChoice(LyricsQuery query)
+    {
+        // 旧版绑定只有歌名和歌手，已知专辑冲突时不跨版本沿用。
+        if (query.CorrectionKey != query.Key && _choiceStore.TryGet(query.Key, out var legacy) &&
+            (string.IsNullOrWhiteSpace(legacy?.Album) || legacy.Album.Trim() == query.Album?.Trim()))
+            return legacy;
+        return null;
     }
 
     public void ApplyResult(
         string key,
         LyricsLoadResult result,
-        bool showNotFound = true)
+        bool showStatus = true)
     {
         ResultApplied?.Invoke(key, result);
-        if (showNotFound || result != LyricsLoadResult.NotFound)
+        if (showStatus)
             StatusChanged?.Invoke(StatusTextFor(result));
     }
 
@@ -114,8 +144,9 @@ internal sealed class LyricsWorkflow
         => Lyrics.GetCandidatesAsync(query, cancellationToken);
 
     public async Task<bool> ApplyCandidateAsync(
-        string key, LyricCandidate candidate, CancellationToken cancellationToken = default)
+        LyricsQuery query, LyricCandidate candidate, CancellationToken cancellationToken = default)
     {
+        var key = query.Key;
         if (_currentKey() != key || cancellationToken.IsCancellationRequested)
             return false;
 
@@ -155,7 +186,7 @@ internal sealed class LyricsWorkflow
             return true;
         }
 
-        _choiceStore.Put(key, candidate);
+        _choiceStore.Put(query.CorrectionKey, candidate);
         ApplyResult(key, result);
         AppLog.Info(
             $"已应用用户选择的歌词: '{candidate.Title}' / {candidate.Artist}（{result}）");
@@ -168,7 +199,10 @@ internal sealed class LyricsWorkflow
         if (_currentKey() != query.Key || cancellationToken.IsCancellationRequested)
             return false;
 
-        _choiceStore.Remove(query.Key);
+        if (FindLegacyChoice(query) is not null)
+            _choiceStore.Put(query.CorrectionKey, null);
+        else
+            _choiceStore.Remove(query.CorrectionKey);
         CancelRecovery();
         var generation = Lyrics.BeginManualSelection(query.Key);
         _lastQuery = query;
@@ -210,7 +244,8 @@ internal sealed class LyricsWorkflow
     public void ScheduleRecovery(
         string key,
         LyricsQuery fallbackQuery,
-        Func<CancellationToken, Task<RecoveryProbe>> readCurrentQuery)
+        Func<CancellationToken, Task<RecoveryProbe>> readCurrentQuery,
+        LyricsLoadResult initialResult = LyricsLoadResult.NotFound)
     {
         CancelRecovery();
         _lastQuery = fallbackQuery;
@@ -218,8 +253,8 @@ internal sealed class LyricsWorkflow
         _recoveryCts = cts;
         var generation = Lyrics.Generation;
         RecoveryCompletion = _tasks is null
-            ? RunRecoveryAsync(key, fallbackQuery, readCurrentQuery, generation, cts)
-            : _tasks.Run(() => RunRecoveryAsync(key, fallbackQuery, readCurrentQuery, generation, cts));
+            ? RunRecoveryAsync(key, fallbackQuery, readCurrentQuery, generation, cts, initialResult)
+            : _tasks.Run(() => RunRecoveryAsync(key, fallbackQuery, readCurrentQuery, generation, cts, initialResult));
     }
 
     public void CancelRecovery()
@@ -229,22 +264,19 @@ internal sealed class LyricsWorkflow
         cts?.Cancel();
     }
 
-    public void ClearAll()
-    {
-        Lyrics.ClearCache();
-        _choiceStore.Clear();
-    }
-
     private async Task RunRecoveryAsync(
         string key,
         LyricsQuery fallbackQuery,
         Func<CancellationToken, Task<RecoveryProbe>> readCurrentQuery,
         int generation,
-        CancellationTokenSource cts)
+        CancellationTokenSource cts,
+        LyricsLoadResult initialResult)
     {
+        var token = cts.Token;
+        var lastResult = initialResult;
+        var ambiguityStatusShown = false;
         try
         {
-            var token = cts.Token;
             var stopwatch = Stopwatch.StartNew();
 
             await Task.Delay(300, token);
@@ -269,8 +301,10 @@ internal sealed class LyricsWorkflow
                 return;
             }
 
-            ApplyResult(key, quickResult, showNotFound: false);
-            var lastResult = quickResult;
+            if (quickResult == LyricsLoadResult.Ambiguous)
+                lastResult = quickResult;
+            ambiguityStatusShown = lastResult == LyricsLoadResult.Ambiguous;
+            ApplyResult(key, lastResult, showStatus: ambiguityStatusShown);
             var attempt = 0;
             while (attempt < _recoveryBackoffMs.Length)
             {
@@ -290,7 +324,7 @@ internal sealed class LyricsWorkflow
                     {
                         AppLog.Info(
                             $"歌词恢复等待超过 {_recoveryLifetimeMs}ms 仍不可读，保留结果={lastResult}: key={key}");
-                        ApplyResult(key, lastResult);
+                        ApplyResult(key, lastResult, showStatus: !ambiguityStatusShown);
                         return;
                     }
 
@@ -304,12 +338,15 @@ internal sealed class LyricsWorkflow
                 var query = probe.Query!;
                 AppLog.Debug($"NotFound 后台补抓第 {attempt} 次: {query.Title} / {query.Artist}");
                 var result = await LoadAsync(query, generation, token);
-                lastResult = result;
                 if (!IsCurrent(key, generation, token))
                     return;
 
                 if (result is LyricsLoadResult.NotFound or LyricsLoadResult.Ambiguous)
+                {
+                    if (result == LyricsLoadResult.Ambiguous)
+                        lastResult = result;
                     continue;
+                }
 
                 AppLog.Info($"NotFound 后台补抓得到确定结果: {result}");
                 ApplyResult(key, result);
@@ -319,15 +356,17 @@ internal sealed class LyricsWorkflow
             if (!IsCurrent(key, generation, token))
                 return;
             AppLog.Info($"歌词补抓 {_recoveryBackoffMs.Length} 次未确定，保留结果={lastResult}");
-            ApplyResult(key, lastResult);
+            ApplyResult(key, lastResult, showStatus: !ambiguityStatusShown);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // 切歌/断开/手选导致的正常取消，占位由取消发起方负责重设。
         }
         catch (Exception ex)
         {
             AppLog.Error($"NotFound 恢复调度异常: {ex.Message}");
+            if (IsCurrent(key, generation, token))
+                ApplyResult(key, lastResult, showStatus: !ambiguityStatusShown);
         }
         finally
         {
@@ -345,7 +384,7 @@ internal sealed class LyricsWorkflow
         return result switch
         {
             LyricsLoadResult.Loaded => string.Empty,
-            LyricsLoadResult.Ambiguous => "歌词版本匹配不确定，请选择歌词",
+            LyricsLoadResult.Ambiguous => "歌词匹配不确定，可手动选择",
             LyricsLoadResult.Instrumental => "此歌曲为没有填词的纯音乐，请您欣赏",
             _ => "未找到歌词"
         };

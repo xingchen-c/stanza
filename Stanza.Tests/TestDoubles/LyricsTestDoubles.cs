@@ -53,7 +53,7 @@ internal sealed class RecordingLyricsCacheStore : ILyricsCacheStore
 /// <summary>带写入记录的歌词选择记忆替身。</summary>
 internal sealed class RecordingLyricsChoiceStore : ILyricsChoiceStore
 {
-    private readonly Dictionary<string, LyricCandidate> _items = [];
+    private readonly Dictionary<string, LyricCandidate?> _items = [];
     private readonly List<string> _writtenKeys = [];
 
     public IReadOnlyList<string> WrittenKeys => _writtenKeys;
@@ -65,7 +65,7 @@ internal sealed class RecordingLyricsChoiceStore : ILyricsChoiceStore
     public bool TryGet(string key, out LyricCandidate? candidate)
         => _items.TryGetValue(key, out candidate);
 
-    public void Put(string key, LyricCandidate candidate)
+    public void Put(string key, LyricCandidate? candidate)
     {
         _items[key] = candidate;
         _writtenKeys.Add(key);

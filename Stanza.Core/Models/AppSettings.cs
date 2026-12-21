@@ -3,6 +3,18 @@ namespace Stanza.Core.Models;
 /// <summary>应用设置（JSON 持久化）</summary>
 public sealed class AppSettings
 {
+    /// <summary>监听的播放器标识，自动模式为 Auto。</summary>
+    public string PlaybackSourceId { get; set; } = "Auto";
+
+    /// <summary>监听的播放器显示名称。</summary>
+    public string PlaybackSourceName { get; set; } = "";
+
+    /// <summary>自动模式是否仅监听白名单播放器。</summary>
+    public bool PlaybackSourceWhitelistEnabled { get; set; }
+
+    /// <summary>自动模式允许监听的播放器及其显示名称。</summary>
+    public List<PlaybackSourceOption> PlaybackSourceWhitelist { get; set; } = [];
+
     /// <summary>歌词字号（DIP）</summary>
     public double FontSize { get; init; } = 15;
 

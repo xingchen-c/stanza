@@ -67,7 +67,7 @@ internal static class ApplicationHost
             sp.GetRequiredService<LyricsContext>(), sp.GetRequiredService<ILyricsOffsetStore>(), sp.GetRequiredService<CoverWorkflow>()));
         services.AddSingleton<INowPlayingQueries>(sp => new NowPlayingQueries(sp.GetRequiredService<NowPlayingProjection>(),
             sp.GetRequiredService<PlaybackContext>(), sp.GetRequiredService<LyricsLoader>(), sp.GetRequiredService<ILyricsOffsetStore>(),
-            sp.GetRequiredService<WorkflowTasks>()));
+            sp.GetRequiredService<WorkflowTasks>(), sp.GetRequiredService<IPlaybackGateway>()));
         services.AddSingleton(sp => new PlaybackRuntime(sp.GetRequiredService<PlaybackWorkflow>(), sp.GetRequiredService<IPlaybackGateway>(),
             sp.GetRequiredService<IStateDispatcher>(), sp.GetRequiredService<WorkflowTasks>(), sp.GetRequiredService<NowPlayingProjection>(),
             sp.GetRequiredService<CoverWorkflow>(), sp.GetRequiredService<TimeProvider>()));
@@ -79,7 +79,7 @@ internal static class ApplicationHost
         services.AddCommand<ApplyLyricsCandidate, bool, ApplyLyricsCandidateHandler>(sp => new(sp.GetRequiredService<PlaybackContext>(), sp.GetRequiredService<LyricsWorkflow>()));
         services.AddCommand<SetLyricOffset, bool, SetLyricOffsetHandler>(sp => new(sp.GetRequiredService<PlaybackContext>(), sp.GetRequiredService<ILyricsOffsetStore>()));
         services.AddCommand<RestoreAutomaticLyrics, bool, RestoreAutomaticLyricsHandler>(sp => new(sp.GetRequiredService<PlaybackContext>(), sp.GetRequiredService<LyricsWorkflow>()));
-        services.AddCommand<ClearLyricsData, bool, ClearLyricsDataHandler>(sp => new(sp.GetRequiredService<LyricsWorkflow>()));
+        services.AddCommand<ClearLyricsData, bool, ClearLyricsDataHandler>(sp => new(sp.GetRequiredService<LyricsLoader>()));
         services.AddCommand<RejectCover, bool, RejectCoverHandler>(sp => new(sp.GetRequiredService<CoverWorkflow>()));
         services.AddSingleton<ICommandBus>(sp => new CommandBus(sp, sp.GetServices<CommandRegistration>(),
             sp.GetRequiredService<IStateDispatcher>(), sp.GetRequiredService<NowPlayingProjection>(), sp.GetRequiredService<WorkflowTasks>()));
