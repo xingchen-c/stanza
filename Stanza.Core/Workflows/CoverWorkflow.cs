@@ -6,7 +6,7 @@ namespace Stanza.Core.Workflows;
 /// <summary>管理封面字节、来源替换策略和有限重试；图片解码留在展示层。</summary>
 internal sealed class CoverWorkflow(WorkflowTasks tasks)
 {
-    private IPlaybackSourceAdapter _adapter = PlaybackSourceRegistry.ResolveAdapterByKey(PlaybackSourceIds.AutoFallback);
+    private IPlaybackSourceAdapter _adapter = new PlaybackCoverAdapter(PlaybackSourceIds.AutoFallback, providesCover: true);
     private bool _enabled;
     // 同曲也可能启动新一轮重试，仅靠曲目 revision 无法排除上一轮回包。
     private long _generation;

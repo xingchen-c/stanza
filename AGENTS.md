@@ -9,7 +9,7 @@
 
 - **定位**：任务栏上「歌词优先」的轻量叠加卡片；长期演进为「任务栏音乐中心」（见 `doc/ROADMAP.md` 的 A/B 形态）。
 - **唯一目标平台**：Windows 11（Windows 10 未实测）。
-- **明确不做**：亚克力/重动效、运行期动态插件（见 ROADMAP「不做清单」）。
+- **插件**：使用可信的进程内 DLL，设置页管理操作支持热插拔；手工复制的包在启动时发现。明确不做亚克力/重动效。
 
 ## 2. 技术栈与工程
 
@@ -51,6 +51,12 @@ dotnet publish Stanza/Stanza.csproj -c Release --self-contained false -o ../dist
 ## 4. 代码结构速查
 
 ```text
+Stanza.Sdk/                     # 插件入口、播放策略、歌词源和共享数据契约
+Stanza.Plugin.QQMusic/          # QQ 播放策略与歌词源
+Stanza.Plugin.Generic/          # 通用 SMTC 策略
+Stanza.Plugin.NetEase/          # 网易云播放策略与歌词源
+Stanza.Plugin.Lrclib/           # LRCLIB 歌词源
+Stanza.Plugin.Shared/           # 官方插件共同编译的歌词解析源码
 Stanza.Core/                    # net10.0；不引用 WPF / WinRT / SQLite / DI
 ├── Models/                     # 曲目、歌词、选择上下文、设置值
 ├── Playback/                   # PlaybackContext、请求身份、切歌和位置规则、来源策略
@@ -61,7 +67,8 @@ Stanza.Core/                    # net10.0；不引用 WPF / WinRT / SQLite / DI
 └── Ports/                      # 播放会话/网关、状态调度、设置与自启端口
 Stanza.Infrastructure/          # Windows / 网络 / 持久化
 ├── Playback/                   # SmtcPlaybackGateway / SmtcPlaybackSession
-├── Lyrics/                     # QQ / 网易云 / LRCLIB 与存储实现
+├── Lyrics/                     # 歌词存储实现
+├── Plugins/                    # 插件目录、版本选择与加载上下文
 ├── Storage/                    # LocalDatabase、StorageBackend 整体降级
 ├── Settings/                   # SettingsFile、WindowsAutoStart
 ├── Diagnostics/                # AppLog 文件日志；绑定 Core 日志端口
@@ -90,13 +97,13 @@ App.OnStartup → 数据迁移 / 异常兜底 / 单实例
   → 取消并等待工作流 / 停平台事件 → 释放 Host / 桌面资源 / Mutex / 日志
 ```
 
-歌词源在 `Composition/ApplicationHost` 依次注册 QQ、网易云、LRCLIB，顺序只作最终平局兜底。业务对象构造函数注入，禁止在 Handler / Workflow / UI 中解析容器。总线采用显式泛型注册，不反射扫描。
+所有歌词源由插件提供，默认 QQ、网易云、LRCLIB，顺序只作最终平局兜底。业务对象构造函数注入，禁止在 Handler / Workflow / UI 中解析容器。总线采用显式泛型注册，不反射扫描。
 
 ## 6. 关键架构约定（必须遵守）
 
 1. **目标架构与 DI**：采用 Core / Infrastructure / WPF 外壳，Command / Query + Handler + Context + Workflow；Microsoft DI 与 Generic Host 仅在 `Composition` 装配和管理生命周期，业务对象使用构造函数注入。实施与验收依据 `doc/ARCHITECTURE.md`。
-2. **词源编译期扩展**：新词源 = 实现 `ILyricsProvider` + 在 `Composition/ApplicationHost` 注册为 `ILyricsProvider`。注册顺序只作平局兜底，统一匹配及来源偏好由决策层处理。不做运行期动态加载 dll。
-3. **播放源编译期扩展**：新播放器 = 实现 `IPlaybackSourcePolicy` + 提供对应 `IPlaybackSourceAdapter` + 注册进 `PlaybackSourceRegistry`。播放器来源与歌词来源是两条独立链路，禁止把两者耦合。新播放器策略必须先有实机 AUMID / 时间线数据；QQ 和网易云当前已经确认。
+2. **插件扩展**：按 [SDK 指南](Stanza.Sdk/README.md) 实现 `IStanzaPlugin`，不引用宿主。`ILyricsProvider` 只负责召回和按候选取词；统一匹配及来源偏好由决策层处理。`PluginCatalog` 管理清单、版本与依赖隔离，不是安全沙箱。
+3. **播放源**：`IPlaybackSourcePolicy` 提供识别、规整、时序和封面策略，宿主按会话创建适配器。播放器与歌词源可以同包但不可互相绑定。新策略必须先有实机 AUMID / 时间线数据；QQ 和网易云当前已经确认。
 4. **切歌状态机是最高危区域**：位置回退 vs 拖动进度条、暂停/恢复时序、快照外推，历史上反复回归。状态迁移已收进 `TrackSwitchStateMachine`，改动前必须先补/跑测试（`Stanza.Tests`）。
 5. **命名已定 Stanza**：勿改回 FluentLyrics。改名涉及 exe/程序集名、注册表自启键、单实例 Mutex、`%APPDATA%\Stanza` 目录与旧目录自动迁移。
 6. **注释语言：中文**。XML doc 注释与行注释都是中文，新增代码保持一致。

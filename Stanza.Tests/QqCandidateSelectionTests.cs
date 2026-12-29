@@ -2,6 +2,7 @@ using Lyricify.Lyrics.Searchers;
 using Lyricify.Lyrics.Searchers.Helpers;
 using Stanza.Core.Models;
 using Stanza.Core.Lyrics;
+using Stanza.Plugin.QQMusic;
 using Xunit;
 
 namespace Stanza.Tests;
@@ -13,7 +14,7 @@ public class QqCandidateSelectionTests
     public async Task 手动跨源列表保留全部且同曲优先于高分同歌手噪声()
     {
         var query = new LyricsQuery("回旋", "歌手", 200000);
-        var qq = new QqMusicLyricsProvider().ToCandidates(
+        var qq = new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).ToCandidates(
         [
             Result("noise", "回旋木马", CompareHelper.MatchType.Perfect),
             Result("black", "黑夜回旋", CompareHelper.MatchType.Perfect),
@@ -61,7 +62,7 @@ public class QqCandidateSelectionTests
     public void 专辑输入参与统一评分_同专辑优于冲突()
     {
         var query = new LyricsQuery("Song", "歌手", 200000, "专辑");
-        var candidate = new QqMusicLyricsProvider().ToCandidates(
+        var candidate = new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).ToCandidates(
             [Result("song", "Song", CompareHelper.MatchType.VeryHigh, album: "专辑")])[0];
         Assert.True(LyricsCandidateRanker.Score(candidate, query).MatchScore >
                     LyricsCandidateRanker.Score(candidate, query with { Album = "乙唱片" }).MatchScore);

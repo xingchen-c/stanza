@@ -1,71 +1,88 @@
 using Stanza.Core.Models;
-using Stanza.Core.Playback.Policies;
 
 namespace Stanza.Core.Playback;
 
 /// <summary>
-///     编译期播放源注册表：把来源策略和平台适配器绑定在一起，按 Key 或 AUMID 解析。
+///     按 Key 或 AUMID 解析插件策略，通用策略始终排在最后。
 /// </summary>
-internal static class PlaybackSourceRegistry
+internal sealed class PlaybackSourceRegistry
 {
-    private sealed record Registration(
-        IPlaybackSourcePolicy Policy,
-        Func<IPlaybackSourceAdapter> Adapter);
+    private IPlaybackSourcePolicy Fallback => All[^1];
 
-    private static readonly Registration Fallback = new(
-        new GenericPlaybackSourcePolicy(),
-        () => new PlaybackCoverAdapter(PlaybackSourceIds.AutoFallback, providesCover: true));
+    public PlaybackSourceRegistry(IEnumerable<IPlaybackSourcePolicy> policies) => Replace(policies);
 
-    private static readonly Registration[] SpecificSources =
-    [
-        new(
-            new QqMusicPlaybackSourcePolicy(),
-            () => new PlaybackCoverAdapter(PlaybackSourceIds.QqMusic, providesCover: true)),
-        new(
-            new NeteasePlaybackSourcePolicy(),
-            () => new PlaybackCoverAdapter(
-                PlaybackSourceIds.NetEase,
-                providesCover: true,
-                allowSameTrackReplacement: true,
-                replacementWindowMs: 5000,
-                readThrottleMs: 250))
-    ];
+    internal void Replace(IEnumerable<IPlaybackSourcePolicy> policies)
+    {
+        var supplied = policies.ToArray();
+        var fallback = supplied.FirstOrDefault(p => string.Equals(
+                        p.Key, PlaybackSourceIds.AutoFallback, StringComparison.OrdinalIgnoreCase))
+                    ?? new FallbackPlaybackSourcePolicy();
+        All = Array.AsReadOnly<IPlaybackSourcePolicy>(
+        [
+            .. supplied.Where(p => !string.Equals(
+                p.Key, PlaybackSourceIds.AutoFallback, StringComparison.OrdinalIgnoreCase)),
+            fallback
+        ]);
+    }
 
     /// <summary>所有策略，包含最后注册的 Generic fallback。</summary>
-    public static IReadOnlyList<IPlaybackSourcePolicy> All { get; } =
-        [.. SpecificSources.Select(x => x.Policy), Fallback.Policy];
+    public IReadOnlyList<IPlaybackSourcePolicy> All { get; private set; } = [];
 
     /// <summary>按策略 Key 解析，未知 Key 回退 Generic。</summary>
-    public static IPlaybackSourcePolicy ResolveByKey(string? key)
+    public IPlaybackSourcePolicy ResolveByKey(string? key)
     {
         return All.FirstOrDefault(p => string.Equals(
                    p.Key,
                    key,
                    StringComparison.OrdinalIgnoreCase))
-               ?? ResolveByKey(PlaybackSourceIds.AutoFallback);
+               ?? Fallback;
     }
 
     /// <summary>按 AUMID 匹配具体来源，未知来源回退 Generic。</summary>
-    public static IPlaybackSourcePolicy ResolveBySession(string? aumid)
+    public IPlaybackSourcePolicy ResolveBySession(string? aumid)
     {
-        return SpecificSources.FirstOrDefault(x => x.Policy.Matches(aumid))?.Policy ?? Fallback.Policy;
+        return All.FirstOrDefault(p => !ReferenceEquals(p, Fallback) && p.Matches(aumid)) ?? Fallback;
+    }
+
+    /// <summary>一次识别会话策略，并为该会话创建独立封面适配器。</summary>
+    public (IPlaybackSourcePolicy Policy, IPlaybackSourceAdapter Adapter) ResolveSelectionBySession(string? aumid)
+    {
+        var policy = ResolveBySession(aumid);
+        return (policy, CreateAdapter(policy));
     }
 
     /// <summary>按策略 Key 解析对应平台适配器。</summary>
-    public static IPlaybackSourceAdapter ResolveAdapterByKey(string? key)
+    public IPlaybackSourceAdapter ResolveAdapterByKey(string? key)
     {
-        var registration = SpecificSources.FirstOrDefault(x => string.Equals(
-                               x.Policy.Key,
-                               key,
-                               StringComparison.OrdinalIgnoreCase))
-                           ?? Fallback;
-        return registration.Adapter();
+        return CreateAdapter(ResolveByKey(key));
     }
 
     /// <summary>按 AUMID 解析对应平台适配器。</summary>
-    public static IPlaybackSourceAdapter ResolveAdapterBySession(string? aumid)
+    public IPlaybackSourceAdapter ResolveAdapterBySession(string? aumid)
     {
-        return SpecificSources.FirstOrDefault(x => x.Policy.Matches(aumid))?.Adapter()
-               ?? Fallback.Adapter();
+        return ResolveSelectionBySession(aumid).Adapter;
     }
+
+    private static PlaybackCoverAdapter CreateAdapter(IPlaybackSourcePolicy policy)
+    {
+        var cover = policy.Cover;
+        return new PlaybackCoverAdapter(
+            policy.Key,
+            policy.Capabilities.ProvidesCover,
+            cover.AllowSameTrackReplacement,
+            cover.ReplacementWindowMs,
+            cover.ReadThrottleMs);
+    }
+}
+
+/// <summary>通用插件缺失时保留原始元数据，仅使用默认播放参数。</summary>
+internal sealed class FallbackPlaybackSourcePolicy : IPlaybackSourcePolicy
+{
+    public string Key => PlaybackSourceIds.AutoFallback;
+    public string DisplayName => "通用播放器";
+    public PlaybackSwitchPolicy Switch => PlaybackSwitchPolicy.Default;
+    public PlaybackTimingPolicy Timing => PlaybackTimingPolicy.Default;
+    public PlaybackCapabilities Capabilities { get; } = new(true, true, true, false, true);
+    public bool Matches(string? sourceAppUserModelId) => true;
+    public PlaybackMetadata NormalizeMetadata(PlaybackMetadata raw) => raw;
 }

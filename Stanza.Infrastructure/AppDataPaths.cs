@@ -17,6 +17,8 @@ internal static class AppDataPaths
 
     public static string LogDirectory { get; } = Path.Combine(DataDirectory, "logs");
 
+    public static string PluginDirectory { get; } = Path.Combine(DataDirectory, "plugins");
+
     internal static string ResolveDataDirectory(string? directory) => string.IsNullOrWhiteSpace(directory)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Stanza")
         : Path.GetFullPath(Environment.ExpandEnvironmentVariables(directory), AppContext.BaseDirectory);

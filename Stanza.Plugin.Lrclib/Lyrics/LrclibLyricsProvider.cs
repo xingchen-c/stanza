@@ -1,21 +1,20 @@
+using Stanza.Core.Lyrics;
 using Stanza.Core.Models;
+using Stanza.Sdk;
 using Lyricify.Lyrics.Helpers;
 using Lyricify.Lyrics.Models;
 using Lyricify.Lyrics.Searchers;
 
-namespace Stanza.Infrastructure.Lyrics;
+namespace Stanza.Plugin.Lrclib;
 
 /// <summary>LRCLIB 歌词源：搜索候选，按 ID 获取并解析同步歌词。</summary>
-public sealed class LrclibLyricsProvider : ILyricsProvider
+internal sealed class LrclibLyricsProvider(IPluginHost host) : ILyricsProvider
 {
     /// <inheritdoc />
     public string Key => "LRCLIB";
 
     /// <inheritdoc />
     public string Name => "LRCLIB";
-
-    /// <inheritdoc />
-    public Task<LyricsResult> LoadAsync(LyricsQuery query) => new LyricsProviderChain(this).LoadAsync(query);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(LyricsQuery query)
@@ -33,7 +32,7 @@ public sealed class LrclibLyricsProvider : ILyricsProvider
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"LRCLIB 搜索失败: {ex.Message}");
+            host.Log("Warn", $"LRCLIB 搜索失败: {ex.Message}");
             return [];
         }
     }

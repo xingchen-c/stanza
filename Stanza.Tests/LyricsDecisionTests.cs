@@ -97,13 +97,17 @@ public class LyricsDecisionTests
     }
 
     [Theory]
-    [InlineData("QQ", "QQMusic.exe", "QQ")]
-    [InlineData("NetEase", "cloudmusic.exe", "NetEase")]
-    [InlineData("Generic", "Tencent.QQMusic", "QQ")]
-    [InlineData("Generic", "tencent.qqmusic", "QQ")]
-    [InlineData("Generic", "chrome.exe", null)]
-    public void 播放来源偏好识别已知平台而不改变播放策略(string policy, string aumid, string? expected)
-        => Assert.Equal(expected, PlaybackWorkflow.PreferredLyricsSource(policy, aumid));
+    [InlineData("QQMusic.exe", "QQ", "QQ")]
+    [InlineData("cloudmusic.exe", "NetEase", "NetEase")]
+    [InlineData("Tencent.QQMusic", "QQ", "QQ")]
+    [InlineData("tencent.qqmusic", "QQ", "QQ")]
+    [InlineData("chrome.exe", "Generic", null)]
+    public void 播放来源策略声明歌词来源偏好(string aumid, string expectedPolicy, string? expected)
+    {
+        var policy = TestPlugins.Registry.ResolveBySession(aumid);
+        Assert.Equal(expectedPolicy, policy.Key);
+        Assert.Equal(expected, policy.PreferredLyricsSource);
+    }
 
     [Fact]
     public async Task 唤归截图的双歌手同曲同秒数优先QQ()

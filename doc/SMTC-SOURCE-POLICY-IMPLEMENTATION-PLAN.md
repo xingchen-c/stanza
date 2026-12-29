@@ -24,7 +24,7 @@
 | `Stanza.Core/Models/LyricsQuery.cs` | 歌词查询输入，不参与来源选择 |
 | `SmtcPlaybackGateway` / `SmtcPlaybackSession` | 管理器初始化、枚举、来源选择、WinRT 事件转换与播放控制，向 Core 提供纯端口 |
 | `PlaybackSourceSelector` | 纯逻辑选择与排序，可独立测试 |
-| `PlaybackSourceRegistry` | 编译期绑定策略与适配器 |
+| `PlaybackSourceRegistry` | 按当前插件快照选择来源，为每个会话创建独立封面适配器 |
 | `IPlaybackSourcePolicy` / `Policies/` | 来源识别、元数据规范化、切歌与时间线参数、默认能力 |
 | `PlaybackStateMapper` | 平台端口状态映射到项目状态 |
 | `PlaybackPositionTracker` | 原始快照与边界信息合成为显示位置 |
@@ -56,7 +56,7 @@ Core 已独立为 net10.0 项目，IPlaybackGateway / IPlaybackSession 隔离 Wi
 
 | 来源 | Key / AUMID | 当前行为与限制 |
 | --- | --- | --- |
-| QQ 音乐 | `QQ` / `QQMusic.exe` | 信任可用 Position / LastUpdatedTime，支持新鲜快照外推和早期切歌信号；主要维护对象 |
+| QQ 音乐 | `QQ` / `QQMusic.exe`、`Tencent.QQMusic` | 信任可用 Position / LastUpdatedTime，支持新鲜快照外推和早期切歌信号；主要维护对象 |
 | 网易云音乐 | `NetEase` / `cloudmusic.exe` | 历史观察时间线退化，使用边界与墙钟合成；保留实现，未完成全矩阵验收 |
 | Generic | `Generic` / 未识别来源 | 公共保守策略，不代表每种播放器都已适配 |
 
@@ -127,12 +127,12 @@ await commands.SendAsync(new ApplyLyricsCandidate(context, candidate), cancellat
 ## 9. 扩展一个播放源
 
 1. 先收集目标客户端的 AUMID、状态序列、Position / LastUpdatedTime / EndTime 与事件样本。
-2. 实现 `IPlaybackSourcePolicy`，只描述差异；需要不同封面行为时提供对应适配器。
-3. 注册进 `PlaybackSourceRegistry`，保留 Generic 的兜底边界。
+2. 实现 `IPlaybackSourcePolicy`，只描述差异；需要不同封面行为时声明 `Cover` 策略。
+3. 按 [SDK 指南](../Stanza.Sdk/README.md) 通过 `IStanzaPlugin.Create` 提供策略，保留 Generic 的兜底边界。
 4. 用纯逻辑测试锁定来源识别、选择、状态映射、时序参数和位置行为。
 5. 明确实机验收矩阵，通过后再宣称适配完成。
 
-禁止引入 DI 框架、运行期 DLL 插件、复制完整服务或混入歌词源选择。当前暂停网易云新增适配，并不删除已存在的策略。
+插件不依赖宿主 DI、不复制完整工作流或混入歌词源选择。当前暂停网易云新增适配，并不删除已存在的策略。
 
 ## 10. 未完成项与验收
 

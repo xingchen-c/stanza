@@ -36,7 +36,7 @@ public sealed class AppSettings
     /// <summary>
     ///     任务栏定位策略白名单（定位器 Key 列表）：
     ///     FluentFlyout = 贴 FluentFlyout 小组件；Independent = 独立定位（不依赖外部组件）。
-    ///     至少勾选一项；按列表顺序（固定优先级 FluentFlyout &gt; Independent）依次尝试。
+    ///     自动定位优先贴靠组件，无组件时独立定位；独立模式仅启用 Independent。
     /// </summary>
     public List<string> TaskbarLocatorWhitelist { get; init; } = ["FluentFlyout", "Independent"];
 

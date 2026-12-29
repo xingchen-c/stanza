@@ -1,7 +1,7 @@
 namespace Stanza.Core.Playback;
 
 /// <summary>切歌早期信号、确认轮询、看门狗和误判恢复策略。</summary>
-internal sealed record PlaybackSwitchPolicy(
+public sealed record PlaybackSwitchPolicy(
     int PositionRegressionThresholdMs,
     int ConfirmationPollIntervalMs,
     int ConfirmationRequiredCount,

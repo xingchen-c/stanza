@@ -14,7 +14,7 @@ internal sealed class PlaybackWorkflow : IDisposable
     private readonly WorkflowTasks _tasks;
     private readonly LyricsWorkflow _lyricsCoordinator;
     private readonly CoverWorkflow _coverPipeline;
-    private IPlaybackSourceAdapter _sourceAdapter = PlaybackSourceRegistry.ResolveAdapterByKey(PlaybackSourceIds.AutoFallback);
+    private IPlaybackSourceAdapter _sourceAdapter = new PlaybackCoverAdapter(PlaybackSourceIds.AutoFallback, providesCover: true);
     private bool _disposed;
 
     public PlaybackState PlaybackState { get => _state.PlaybackState; private set => _state.PlaybackState = value; }
@@ -55,9 +55,12 @@ internal sealed class PlaybackWorkflow : IDisposable
         if (selection is not { } selected)
         {
             if (_session is not null)
+            {
+                _state.SourcePolicy = new FallbackPlaybackSourcePolicy();
                 UpdateSession(null);
+            }
 
-            var waitingText = BuildWaitingText(_selector.PlaybackSourceMode);
+            const string waitingText = "等待播放音乐…";
             if (string.Equals(waitingText, _state.LastNoSessionStatus, StringComparison.Ordinal))
                 return;
 
@@ -79,16 +82,6 @@ internal sealed class PlaybackWorkflow : IDisposable
             _state.SourcePolicy.Timing,
             _state.SourcePolicy.Switch);
         UpdateSession(selected.Session);
-    }
-
-    private static string BuildWaitingText(string mode)
-    {
-        return mode switch
-        {
-            PlaybackSourceIds.QqMusic => "等待 QQ 音乐播放…",
-            PlaybackSourceIds.NetEase => "等待网易云音乐播放…",
-            _ => "等待播放音乐…"
-        };
     }
 
     /// <summary>业务采样入口，会推进位置追踪和切歌判断；界面只能读取发布后的采样结果。</summary>
@@ -277,7 +270,7 @@ internal sealed class PlaybackWorkflow : IDisposable
             var title = metadata.Title;
             var artist = metadata.Artist;
             var lyricsQuery = new LyricsQuery(title, artist, null, metadata.Album,
-                PreferredLyricsSource(_state.SourcePolicy.Key, _state.SourceAppUserModelId));
+                _state.SourcePolicy.PreferredLyricsSource);
             AppLog.Debug($"媒体属性: 标题={title} 歌手={artist} 封面引用={props.ReadCoverAsync is not null}");
             // 切歌瞬间元数据可能短暂为空：保留上一首的显示信息，避免悬停面板闪空歌名
             if (!string.IsNullOrWhiteSpace(title))
@@ -405,15 +398,6 @@ internal sealed class PlaybackWorkflow : IDisposable
         }
     }
 
-    internal static string? PreferredLyricsSource(string policyKey, string sourceAppUserModelId)
-    {
-        if (policyKey is PlaybackSourceIds.QqMusic or PlaybackSourceIds.NetEase)
-            return policyKey;
-        // QQ 的另一种实机 AUMID 尚未套用专用播放阈值，但仍可提供歌词来源偏好。
-        return string.Equals(sourceAppUserModelId, "Tencent.QQMusic", StringComparison.OrdinalIgnoreCase)
-            ? "QQ" : null;
-    }
-
     /// <summary>读取当前歌曲时长（搜索匹配辅助；切歌瞬间 EndTime 可能还是旧值）</summary>
     private int? ReadDurationMs(string correctionKey)
     {
@@ -493,7 +477,7 @@ internal sealed class PlaybackWorkflow : IDisposable
             metadata.Artist,
             null,
             metadata.Album,
-            PreferredLyricsSource(_state.SourcePolicy.Key, _state.SourceAppUserModelId));
+            _state.SourcePolicy.PreferredLyricsSource);
         // 探测不负责确认换曲。临时不一致不能污染当前曲目的时长，也不能让恢复无人接管。
         if (query.CorrectionKey != _state.Requests.CorrectionKey)
             return RecoveryProbe.Retry();
@@ -592,6 +576,8 @@ internal sealed class PlaybackWorkflow : IDisposable
     /// <summary>疑似切歌确认：连续两次读到同一个新 key 才算确认，之后走完整切换流程；否则静默作罢</summary>
     private async Task PollForTrackConfirmationAsync()
     {
+        if (_session is null) return;
+        var request = _state.Requests.Capture(_session);
         try
         {
             string? candidateKey = null;
@@ -599,7 +585,7 @@ internal sealed class PlaybackWorkflow : IDisposable
             for (var i = 0; i < _state.SourcePolicy.Switch.ConfirmationMaxAttempts; i++)
             {
                 await Task.Delay(_state.SourcePolicy.Switch.ConfirmationPollIntervalMs, _tasks.Token);
-                if (!_state.Switch.IsSuspected || _session is null || IsSwitchingTrack)
+                if (!_state.Requests.IsSessionCurrent(request) || !_state.Switch.IsSuspected || _session is null || IsSwitchingTrack)
                     return; // 怀疑被取消 / 会话关闭 / 已被时长变化路径接管
 
                 string? currentKey = null;
@@ -614,6 +600,7 @@ internal sealed class PlaybackWorkflow : IDisposable
                     // 读取失败继续等下一轮
                 }
 
+                if (!_state.Requests.IsSessionCurrent(request)) return;
                 if (currentKey is null || currentKey == _state.CurrentKey)
                 {
                     candidateKey = null; // 元数据未就绪 / 仍是旧歌 → 重置候选
@@ -644,7 +631,7 @@ internal sealed class PlaybackWorkflow : IDisposable
         }
         finally
         {
-            _state.Switch.ClearSuspicion();
+            if (_state.Requests.IsSessionCurrent(request)) _state.Switch.ClearSuspicion();
         }
     }
 
@@ -654,12 +641,14 @@ internal sealed class PlaybackWorkflow : IDisposable
     /// </summary>
     private async Task PollForNewTrackAsync()
     {
+        if (_session is null) return;
+        var request = _state.Requests.Capture(_session);
         try
         {
             for (var i = 0; i < _state.SourcePolicy.Switch.MetadataPollMaxAttempts; i++)
             {
                 await Task.Delay(_state.SourcePolicy.Switch.MetadataPollIntervalMs, _tasks.Token);
-                if (!IsSwitchingTrack || _session is null)
+                if (!_state.Requests.IsSessionCurrent(request) || !IsSwitchingTrack || _session is null)
                 {
                     AppLog.Debug($"元数据轮询结束（i={i}），switching={IsSwitchingTrack}");
                     return; // 歌词已加载 / 误判已恢复 / 会话关闭

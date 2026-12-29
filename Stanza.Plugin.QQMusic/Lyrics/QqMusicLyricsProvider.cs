@@ -9,11 +9,13 @@ using Newtonsoft.Json.Linq;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text;
+using Stanza.Core.Lyrics;
+using Stanza.Sdk;
 
-namespace Stanza.Infrastructure.Lyrics;
+namespace Stanza.Plugin.QQMusic;
 
 /// <summary>QQ 音乐歌词源：搜索 → 取 QRC → 解析成带时间轴的行</summary>
-public sealed class QqMusicLyricsProvider : ILyricsProvider
+internal sealed class QqMusicLyricsProvider(IPluginHost host) : ILyricsProvider
 {
     private static readonly char[] ArtistSeparators = ['/', ',', '，', '、', '&', ';', '；'];
     /// <inheritdoc />
@@ -31,9 +33,9 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         var title = query.Title;
         var variants = new List<string> { title };
         AddIfDistinct(variants, StripTrailingParenthetical(title));
-        AddIfDistinct(variants, StripLeadingBracket(title));
+        AddIfDistinct(variants, host.StripLeadingBracket(title));
         // 同时去掉前后缀（如【盗墓笔记】见闻山海 (剧情版) → 见闻山海）
-        AddIfDistinct(variants, StripTrailingParenthetical(StripLeadingBracket(title) ?? title));
+        AddIfDistinct(variants, StripTrailingParenthetical(host.StripLeadingBracket(title) ?? title));
 
         var searchArtist = ShortenArtists(query.Artist, 2)?.Replace(", ", " ") ?? string.Empty;
         var candidates = new List<LyricCandidate>();
@@ -49,24 +51,24 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
                     break;
                 var budget = remaining < TimeSpan.FromSeconds(1) ? remaining : TimeSpan.FromSeconds(1);
                 var results = await SearchAsync(keyword, mobile, budget);
-                var ranked = LyricsCandidateRanker.Rank(ToCandidates(results), query);
+                var ranked = host.Rank(ToCandidates(results), query);
                 candidates.AddRange(ranked.Where(c => ids.Add(c.Id)));
                 var related = ranked.Count(c => c.TitleMatched == true && c.VersionMatched == true && c.ArtistMatched != false);
                 if (related > 0)
                 {
-                    AppLog.Info($"QQ 召回完成: '{title}' 入口={(mobile ? "Mobile" : "Desktop")} 关键词='{keyword}' " +
+                    host.Log("Info", $"QQ 召回完成: '{title}' 入口={(mobile ? "Mobile" : "Desktop")} 关键词='{keyword}' " +
                                 $"候选={candidates.Count} 本轮相关={related} 耗时={stopwatch.ElapsedMilliseconds}ms");
                     return candidates;
                 }
                 if (ranked.Count > 0)
-                    AppLog.Info($"QQ 继续召回: 关键词='{keyword}' 候选={ranked.Count} " +
+                    host.Log("Info", $"QQ 继续召回: 关键词='{keyword}' 候选={ranked.Count} " +
                                 $"歌名不符={ranked.Count(c => c.TitleMatched == false)} " +
                                 $"版本不符={ranked.Count(c => c.VersionMatched == false)} " +
                                 $"歌手不符={ranked.Count(c => c.ArtistMatched == false)}");
             }
         }
 
-        AppLog.Info($"QQ 搜索未找到相关候选: '{title}' / {query.Artist} 保留候选={candidates.Count} " +
+        host.Log("Info", $"QQ 搜索未找到相关候选: '{title}' / {query.Artist} 保留候选={candidates.Count} " +
                     $"耗时={stopwatch.ElapsedMilliseconds}ms 尝试标题=[{string.Join(" → ", variants)}]");
         return candidates;
     }
@@ -86,7 +88,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         }
     }
 
-    private static async Task<IReadOnlyList<QQMusicSearchResult>> SearchAsync(string keyword, bool mobile, TimeSpan budget)
+    private async Task<IReadOnlyList<QQMusicSearchResult>> SearchAsync(string keyword, bool mobile, TimeSpan budget)
     {
         const string clientVersion = "20080508";
         var endpoint = mobile ? "Mobile" : "Desktop";
@@ -132,7 +134,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
             // Desktop 的合法响应可以省略 data.code；Mobile 必须完整返回三层成功码。
             if (code != 0 || moduleCode != 0 || dataCode != 0 && (mobile || dataCode is not null))
             {
-                AppLog.Warn($"QQ 搜索业务失败: {diagnostic}");
+                host.Log("Warn", $"QQ 搜索业务失败: {diagnostic}");
                 return [];
             }
 
@@ -147,13 +149,13 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
                     RemoveSearchHighlight(song.Title), (song.Singer ?? []).Select(s => RemoveSearchHighlight(s.Name)).ToArray(),
                     RemoveSearchHighlight(song.Album?.Title ?? string.Empty), null, song.Interval * 1000, song.Id, song.Mid))
                 .ToArray();
-            AppLog.Info($"QQ 搜索响应: {diagnostic} 候选={candidates.Length} 无效条目={expanded.Length - candidates.Length}");
+            host.Log("Info", $"QQ 搜索响应: {diagnostic} 候选={candidates.Length} 无效条目={expanded.Length - candidates.Length}");
             return candidates;
         }
         catch (Exception ex)
         {
             var reason = ex is OperationCanceledException ? "请求超时" : $"{ex.GetType().Name}: {ex.Message}";
-            AppLog.Warn($"QQ 搜索请求失败: 入口={endpoint} 关键词='{keyword}' 耗时={stopwatch.ElapsedMilliseconds}ms 原因={reason}");
+            host.Log("Warn", $"QQ 搜索请求失败: 入口={endpoint} 关键词='{keyword}' 耗时={stopwatch.ElapsedMilliseconds}ms 原因={reason}");
             return [];
         }
     }
@@ -202,22 +204,6 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         return null;
     }
 
-    /// <summary>去掉标题开头的方括号前缀（【...】/[...]，如【盗墓笔记】见闻山海），返回核心歌名；无前缀返回 null</summary>
-    internal static string? StripLeadingBracket(string title)
-        => LyricsMatching.StripLeadingBracket(title);
-
-    /// <inheritdoc />
-    public Task<LyricsResult> LoadAsync(LyricsQuery query) => new LyricsProviderChain(this).LoadAsync(query);
-
-    /// <summary>歌手匹配度 [0,1]；期望歌手为空 → null（维度缺失，归一化时不计入）</summary>
-    internal static double? ArtistScore(string[]? candidateArtists, string? expectedArtist)
-        => LyricsMatching.ArtistScore(candidateArtists, expectedArtist);
-
-    /// <summary>候选排序主键：歌手精确度降序值（精确 1.0 &gt; 部分交集 0.6 &gt; 无交集 0.2 &gt; 缺失 0）。
-    ///     让「同名不同歌手」的错歌手不会因时长凑巧接近而反超精确歌手。</summary>
-    internal static double ArtistRankKey(string[]? candidateArtists, string? expectedArtist)
-        => LyricsMatching.ArtistRankKey(candidateArtists, expectedArtist);
-
     /// <summary>搜索候选列表（手动选择歌词用）：返回 QQ 搜索的多条结果</summary>
     public async Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(LyricsQuery query)
     {
@@ -231,7 +217,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         }
         catch (Exception ex)
         {
-            AppLog.Error($"QQ 搜索候选失败: {ex.Message}");
+            host.Log("Error", $"QQ 搜索候选失败: {ex.Message}");
             return [];
         }
     }
@@ -251,7 +237,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
     }
 
     /// <summary>按歌曲 ID 获取并解析歌词（搜索命中/用户候选共用）</summary>
-    private static async Task<LyricsResult> LoadBySongIdAsync(string id, string titleForLog)
+    private async Task<LyricsResult> LoadBySongIdAsync(string id, string titleForLog)
     {
         try
         {
@@ -261,7 +247,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
             // 搜到了歌但歌词内容为空：QQ 音乐对纯音乐就是这种表现，按纯音乐处理
             if (string.IsNullOrWhiteSpace(rawLyrics))
             {
-                AppLog.Debug($"歌词内容为空（歌曲 '{titleForLog}'），按纯音乐处理");
+                host.Log("Debug", $"歌词内容为空（歌曲 '{titleForLog}'），按纯音乐处理");
                 return new LyricsResult(LyricsLoadResult.Instrumental, []);
             }
 
@@ -269,8 +255,8 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
             var (parsed, _) = ParseTimedLines(rawLyrics);
 
             // 解析翻译（Trans 与正词同时间轴，按开始时间对齐挂到对应行）
-            var translationMap = BuildTranslationMap(response?.Trans);
-            AppLog.Debug($"翻译原始长度: {response?.Trans?.Length ?? 0}，翻译行数: {translationMap.Count}");
+            var translationMap = LyricsTranslation.BuildTranslationMap(response?.Trans);
+            host.Log("Debug", $"翻译原始长度: {response?.Trans?.Length ?? 0}，翻译行数: {translationMap.Count}");
             if (translationMap.Count > 0)
             {
                 var transLines = translationMap.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
@@ -282,7 +268,7 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
                         // 译文通常与正词逐行 1:1 对应；行数不一致时退回时间容差匹配
                         transLines.Count == parsed.Count
                             ? transLines[i]
-                            : MatchByTime(l.StartTime, translationMap),
+                            : LyricsTranslation.MatchByTime(l.StartTime, translationMap),
                         l.Words))
                     .ToList();
             }
@@ -295,16 +281,16 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
             // 2) 否则多半是纯音乐占位文案 → 按纯音乐处理。
             if (LooksLikeTimedLyrics(rawLyrics))
             {
-                AppLog.Debug($"歌词含时间戳但解析失败（未知格式），原文前 200 字: {TruncateForLog(rawLyrics)}");
+                host.Log("Debug", $"歌词含时间戳但解析失败（未知格式），原文前 200 字: {TruncateForLog(rawLyrics)}");
                 return new LyricsResult(LyricsLoadResult.NotFound, []);
             }
 
-            AppLog.Debug($"无时间轴歌词（疑似纯音乐），服务端原文: {TruncateForLog(rawLyrics)}");
+            host.Log("Debug", $"无时间轴歌词（疑似纯音乐），服务端原文: {TruncateForLog(rawLyrics)}");
             return new LyricsResult(LyricsLoadResult.Instrumental, []);
         }
         catch (Exception ex)
         {
-            AppLog.Error($"QQ 取词失败: {ex.Message}");
+            host.Log("Error", $"QQ 取词失败: {ex.Message}");
             return new LyricsResult(LyricsLoadResult.NotFound, []);
         }
     }
@@ -338,14 +324,6 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         return (parsed, null);
     }
 
-    /// <summary>手动列表的相关性只认可规范核心歌名一致，不能把包含歌名的其它歌曲当作同曲。</summary>
-    internal static bool IsSameSongTitle(string candidateTitle, string expectedTitle)
-        => LyricsMatching.IsSameSongTitle(candidateTitle, expectedTitle);
-
-    /// <summary>规范化：去空白、转小写，便于包含判断</summary>
-    internal static string Normalize(string s)
-        => LyricsMatching.Normalize(s);
-
     /// <summary>原文是否带时间戳标记（[mm:ss] 等），用于区分"解析失败"与"纯音乐占位文案"</summary>
     internal static bool LooksLikeTimedLyrics(string rawLyrics)
     {
@@ -374,62 +352,4 @@ public sealed class QqMusicLyricsProvider : ILyricsProvider
         return text.Length <= 200 ? text : text[..200] + $"…（共 {text.Length} 字符）";
     }
 
-    /// <summary>解析翻译文本（可能是 QRC 逐字或 LRC 逐行，两种都试），返回"开始时间 → 翻译"映射</summary>
-    internal static Dictionary<int, string> BuildTranslationMap(string? transRaw)
-    {
-        var map = new Dictionary<int, string>();
-        if (string.IsNullOrWhiteSpace(transRaw))
-            return map;
-
-        foreach (var rawType in new[] { LyricsRawTypes.Qrc, LyricsRawTypes.Lrc })
-        {
-            try
-            {
-                var data = ParseHelper.ParseLyrics(transRaw, rawType);
-                if (data?.Lines is not null)
-                    foreach (var line in data.Lines)
-                        if (LyricParsing.TryGetTiming(line, out var start, out var text, out _) &&
-                            !string.IsNullOrWhiteSpace(text) &&
-                            !IsPlaceholderTranslation(text) &&
-                            !map.ContainsKey(start))
-                            map[start] = text;
-            }
-            catch
-            {
-                // 某种格式解析失败就试下一种
-            }
-
-            if (map.Count > 0)
-                break;
-        }
-
-        return map;
-    }
-
-    /// <summary>QQ 翻译里的占位符（"//" 表示该行无翻译），不能当真实翻译挂到歌词行上</summary>
-    private static bool IsPlaceholderTranslation(string text)
-    {
-        return string.Equals(text.Trim(), "//", StringComparison.Ordinal);
-    }
-
-    /// <summary>按开始时间匹配翻译：先精确，再 ±300ms 内取最近</summary>
-    internal static string? MatchByTime(int startTime, Dictionary<int, string> map)
-    {
-        if (map.TryGetValue(startTime, out var exact))
-            return exact;
-
-        string? best = null;
-        var bestDelta = int.MaxValue;
-        foreach (var kv in map)
-        {
-            var delta = Math.Abs(kv.Key - startTime);
-            if (delta <= 300 && delta < bestDelta)
-            {
-                best = kv.Value;
-                bestDelta = delta;
-            }
-        }
-
-        return best;
-    }
 }

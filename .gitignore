@@ -1,4 +1,5 @@
 bin/
+.slim/deepwork/
 obj/
 /packages/
 riderModule.iml

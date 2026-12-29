@@ -1,7 +1,8 @@
 using System.IO;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Stanza.Infrastructure.Plugins;
 using Stanza.Composition;
 using Stanza.Core.Messaging;
 using Stanza.Core.Ports;
@@ -22,7 +23,7 @@ internal sealed class ArchitectureFixture : IAsyncDisposable
     public INowPlayingQueries Queries => Container.GetRequiredService<INowPlayingQueries>();
     public ICommandBus Commands => Container.GetRequiredService<ICommandBus>();
 
-    public ArchitectureFixture()
+    public ArchitectureFixture(PluginCatalog? plugins = null)
     {
         var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
         _thread = new Thread(() =>
@@ -38,10 +39,10 @@ internal sealed class ArchitectureFixture : IAsyncDisposable
         StateDispatcher = new WpfStateDispatcher(Dispatcher);
         var services = new ServiceCollection();
         ApplicationHost.RegisterApplication(services, StateDispatcher,
-            Path.Combine(TestEnvironment.DataDirectory, Guid.NewGuid() + ".db"), Gateway);
-        services.RemoveAll<ILyricsProvider>();
-        services.AddSingleton<ILyricsProvider>(Provider);
+            Path.Combine(TestEnvironment.DataDirectory, Guid.NewGuid() + ".db"), Gateway, plugins);
+        if (plugins is null) services.AddSingleton<ILyricsProvider>(Provider);
         Container = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+        if (plugins is not null) Gateway.Registry = Container.GetRequiredService<PlaybackSourceRegistry>();
     }
 
     public Task InStateAsync(Action action) => StateDispatcher.InvokeAsync(() =>
@@ -52,7 +53,7 @@ internal sealed class ArchitectureFixture : IAsyncDisposable
 
     public async Task StartAsync()
     {
-        await Runtime.StartAsync();
+        await Container.GetRequiredService<IHostedService>().StartAsync(default);
         await WaitUntilAsync(() => Queries.CreateLyricsSelectionContext() is not null);
     }
 
@@ -67,7 +68,7 @@ internal sealed class ArchitectureFixture : IAsyncDisposable
     {
         try
         {
-            await Runtime.StopAsync();
+            await Container.GetRequiredService<IHostedService>().StopAsync(default);
             await Container.DisposeAsync();
         }
         finally
@@ -92,6 +93,8 @@ internal sealed class TestPlaybackGateway : IPlaybackGateway
     public Task InitializeAsync(CancellationToken cancellationToken)
     { Select(Session); return Task.CompletedTask; }
     public void RefreshSelection() => RefreshCount++;
+    public PlaybackSourceRegistry Registry { get; set; } = TestPlugins.Registry;
+    public void Rebind() => Select(Session);
     public void SetPlaybackSource(string? mode, IReadOnlyList<string>? allowedAppIds = null)
     {
         PlaybackSourceMode = mode ?? PlaybackSourceIds.Auto;
@@ -100,8 +103,8 @@ internal sealed class TestPlaybackGateway : IPlaybackGateway
     public void Select(TestPlaybackSession session)
     {
         Session = session;
-        var policy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.QqMusic);
-        SelectionChanged?.Invoke(new(session, policy, PlaybackSourceRegistry.ResolveAdapterByKey(policy.Key), "QQMusic.exe"));
+        var (policy, adapter) = Registry.ResolveSelectionBySession("QQMusic.exe");
+        SelectionChanged?.Invoke(new(session, policy, adapter, "QQMusic.exe"));
     }
     public void Dispose() => Disposed = true;
 }

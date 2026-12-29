@@ -1,5 +1,3 @@
-using Stanza.Core.Models;
-
 namespace Stanza.Core.Playback.Policies;
 
 /// <summary>
@@ -15,7 +13,14 @@ internal sealed class NeteasePlaybackSourcePolicy : IPlaybackSourcePolicy
         "cloudmusic.exe"
     ];
 
-    public string Key => PlaybackSourceIds.NetEase;
+    public string Key => "NetEase";
+
+    public string? PreferredLyricsSource => "NetEase";
+
+    public CoverPolicy Cover { get; } = new(
+        AllowSameTrackReplacement: true,
+        ReplacementWindowMs: 5000,
+        ReadThrottleMs: 250);
     public string DisplayName => "网易云音乐";
 
     public PlaybackSwitchPolicy Switch { get; } = new(

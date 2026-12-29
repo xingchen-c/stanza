@@ -18,7 +18,7 @@
 ## 当前实现摘要
 
 - 仅面向 Windows 11；Core 为 `net10.0`，平台、主项目与测试目标为 `net10.0-windows10.0.22621.0`（.NET 10 LTS）；应用版本以 `Stanza/Stanza.csproj` 的 `<Version>` 为准，`global.json` 限定稳定版 10.0 SDK。
-- Core / Infrastructure / WPF 三项目；Microsoft DI + Generic Host 显式装配，Command / Query + Handler / Context / Workflow，无运行期插件。播放独立采样，UI 只读完整快照。
+- Core / Infrastructure / WPF 宿主通过 [Stanza.Sdk](../Stanza.Sdk/README.md) 加载独立的 QQ、Generic、网易云和 LRCLIB 插件。Microsoft DI + Generic Host 显式装配，Command / Query + Handler / Context / Workflow。播放独立采样，UI 只读完整快照。
 - 播放源与歌词源独立：QQ / 网易云 / Generic 播放策略已存在；QQ、网易云、LRCLIB 并行搜索候选，自动与手动共用 Lyricify 基线排序；统一置信判断后再串行按候选取词。
 - 设置支持自动跟随系统当前播放器并可限制监听白名单，或固定监听实际检测到的应用；白名单仅限自动模式，默认关闭，开启但无候选时不监听。固定目标退出后等待原应用，设置可预览、取消恢复并保存供重启沿用。
 - 同平台偏好只影响证据接近的同录音候选；不同版本或歌手不能靠来源放行，证据不足提示手选。自动缓存携带查询指纹和算法版本。

@@ -15,5 +15,10 @@
           <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
         <ProjectReference Include="..\Stanza\Stanza.csproj"/>
+        <ProjectReference Include="..\Stanza.Plugin.QQMusic\Stanza.Plugin.QQMusic.csproj"/>
+        <ProjectReference Include="..\Stanza.Plugin.NetEase\Stanza.Plugin.NetEase.csproj"/>
+        <ProjectReference Include="..\Stanza.Plugin.Lrclib\Stanza.Plugin.Lrclib.csproj" ReferenceOutputAssembly="false" Private="false" ExcludeAssets="all"/>
+        <ProjectReference Include="..\Stanza.Plugin.Generic\Stanza.Plugin.Generic.csproj" ReferenceOutputAssembly="false" Private="false" ExcludeAssets="all"/>
     </ItemGroup>
+    <Import Project="..\Stanza.Plugins.targets" />
 </Project>

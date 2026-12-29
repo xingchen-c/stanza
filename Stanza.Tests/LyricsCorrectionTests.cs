@@ -12,6 +12,24 @@ public sealed class LyricsCorrectionTests(SqliteStorageFixture fixture)
     private static readonly LyricCandidate ManualCandidate = new("test", "测试", "manual", "当前歌曲", "歌手", null, null, null);
 
     [Fact]
+    public async Task 仅同版本插件组合可复用自动匹配缓存()
+    {
+        var query = new LyricsQuery("插件升级测试", "歌手", 180000);
+        var provider = new TestDoubles.TestLyricsProvider();
+        async Task<string> Load(string version)
+        {
+            var loader = new LyricsLoader(new LyricsContext(), fixture.Cache, new LyricsProviderChain(provider), version);
+            await loader.LoadAsync(query, loader.Generation);
+            return Assert.Single(loader.Lines).Text;
+        }
+
+        Assert.Equal("测试歌词", await Load("example@1.0.0"));
+        provider.Load = _ => Task.FromResult(Result("新版歌词"));
+        Assert.Equal("测试歌词", await Load("example@1.0.0"));
+        Assert.Equal("新版歌词", await Load("example@1.1.0"));
+    }
+
+    [Fact]
     public async Task 恢复自动匹配应移除本曲记忆并绕过内存和磁盘中的旧自动歌词()
     {
         var cache = fixture.Cache;

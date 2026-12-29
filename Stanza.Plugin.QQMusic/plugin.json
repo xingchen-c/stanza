@@ -1,0 +1,8 @@
+{
+  "id": "stanza.qqmusic",
+  "name": "QQ 音乐",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "Stanza.Plugin.QQMusic.dll",
+  "capabilities": ["playback", "lyrics"]
+}

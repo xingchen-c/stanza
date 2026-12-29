@@ -9,6 +9,7 @@ namespace Stanza.Core.Playback;
 internal static class PlaybackSourceSelector
 {
     public static int SelectIndex(
+        PlaybackSourceRegistry registry,
         IReadOnlyList<PlaybackSessionDescriptor> sessions,
         string requestedSource,
         string? currentSessionId,
@@ -41,7 +42,7 @@ internal static class PlaybackSourceSelector
             }
             else
             {
-                var requestedPolicy = PlaybackSourceRegistry.All.FirstOrDefault(
+                var requestedPolicy = registry.All.FirstOrDefault(
                     p => string.Equals(p.Key, requestedSource, StringComparison.OrdinalIgnoreCase));
 
                 if (requestedPolicy is null)

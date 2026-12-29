@@ -1,5 +1,6 @@
 using Stanza.Core.Models;
 using Stanza.Core.Playback;
+using Stanza.Core.Ports;
 using Stanza.Core.Lyrics;
 using System.Text.Json;
 using Xunit;
@@ -17,7 +18,7 @@ public class PlaybackSourceSelectorTests
             Descriptor("paused", "paused.exe", PlaybackState.Paused, false),
             Descriptor("playing", "music.exe", PlaybackState.Playing, false)
         };
-        Assert.Equal(2, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", ["app:paused.exe", "APP:MUSIC.EXE"]));
+        Assert.Equal(2, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "other", ["app:paused.exe", "APP:MUSIC.EXE"]));
     }
 
     [Fact]
@@ -28,26 +29,26 @@ public class PlaybackSourceSelectorTests
             Descriptor("current", "current.exe", PlaybackState.Paused, true),
             Descriptor("playing", "playing.exe", PlaybackState.Playing, false)
         };
-        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "current", ["app:CURRENT.exe", "app:playing.exe"]));
-        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "current", null));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "current", ["app:CURRENT.exe", "app:playing.exe"]));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "current", null));
     }
 
     [Fact]
     public void Auto_whitelist_empty_or_offline_does_not_fall_back_and_reconnects()
     {
         var sessions = new[] { Descriptor("other", "other.exe", PlaybackState.Playing, true) };
-        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", []));
-        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "other", ["app:allowed.exe"]));
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "other", []));
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "other", ["app:allowed.exe"]));
         var reconnected = sessions.Append(Descriptor("allowed", "allowed.exe", PlaybackState.Paused, false)).ToArray();
-        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(reconnected, "Auto", "other", ["app:allowed.exe"]));
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, reconnected, "Auto", "other", ["app:allowed.exe"]));
     }
 
     [Fact]
     public void Fixed_and_legacy_sources_ignore_auto_whitelist()
     {
         var sessions = new[] { Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true) };
-        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "app:QQMusic.exe", "qq", []));
-        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "QQ", "qq", []));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "app:QQMusic.exe", "qq", []));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "QQ", "qq", []));
     }
 
     [Fact]
@@ -59,16 +60,16 @@ public class PlaybackSourceSelectorTests
             Descriptor("mf", "synthetic.musicfree.app", PlaybackState.Playing, true)
         };
 
-        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "Auto", "mf"));
-        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(sessions, "app:QQMusic.exe", "mf"));
-        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "app:SYNTHETIC.MUSICFREE.APP", "qq"));
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "Auto", "mf"));
+        Assert.Equal(0, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "app:QQMusic.exe", "mf"));
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "app:SYNTHETIC.MUSICFREE.APP", "qq"));
     }
 
     [Fact]
     public void App_selection_does_not_fall_back_when_application_is_missing()
     {
         var sessions = new[] { Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true) };
-        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(sessions, "app:missing.exe", "qq"));
+        Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "app:missing.exe", "qq"));
     }
 
     [Fact]
@@ -79,7 +80,7 @@ public class PlaybackSourceSelectorTests
             Descriptor("qq", "QQMusic.exe", PlaybackState.Playing, true),
             Descriptor("mf", "synthetic.musicfree.app", PlaybackState.Paused, false)
         };
-        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(sessions, "app:synthetic.musicfree.app", "qq"));
+        Assert.Equal(1, PlaybackSourceSelector.SelectIndex(TestPlugins.Registry, sessions, "app:synthetic.musicfree.app", "qq"));
     }
 
     [Fact]
@@ -92,6 +93,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(0, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.Auto,
             "current"));
@@ -107,6 +109,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.Auto,
             null));
@@ -121,6 +124,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.QqMusic,
             "other"));
@@ -136,6 +140,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.QqMusic,
             "other"));
@@ -151,6 +156,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.AutoFallback,
             null));
@@ -166,6 +172,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             PlaybackSourceIds.NetEase,
             "qq"));
@@ -180,6 +187,7 @@ public class PlaybackSourceSelectorTests
         };
 
         Assert.Equal(-1, PlaybackSourceSelector.SelectIndex(
+            TestPlugins.Registry,
             sessions,
             "UnknownSource",
             "playing"));
@@ -202,7 +210,7 @@ public class PlaybackSourcePolicyTests
     {
         Assert.Equal(
             PlaybackSourceIds.QqMusic,
-            PlaybackSourceRegistry.ResolveByKey("qq").Key);
+            TestPlugins.Registry.ResolveByKey("qq").Key);
     }
 
     [Fact]
@@ -210,15 +218,68 @@ public class PlaybackSourcePolicyTests
     {
         Assert.Equal(
             PlaybackSourceIds.AutoFallback,
-            PlaybackSourceRegistry.ResolveBySession("unknown.app").Key);
+            TestPlugins.Registry.ResolveBySession("unknown.app").Key);
     }
 
     [Fact]
-    public void Registry_resolves_observed_qqmusic_aumid()
+    public void Registry_keeps_supplied_generic_last_and_snapshots_registrations()
+    {
+        var generic = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.AutoFallback);
+        var qq = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.QqMusic);
+        IPlaybackSourcePolicy[] supplied = [generic, qq];
+        var registry = new PlaybackSourceRegistry(supplied);
+        supplied[1] = generic;
+
+        Assert.Same(generic, registry.All[^1]);
+        Assert.Same(generic, registry.ResolveBySession("unknown.app"));
+        Assert.Same(generic, registry.ResolveByKey("missing"));
+        Assert.Same(qq, registry.ResolveBySession("QQMusic.exe"));
+        Assert.Same(qq, registry.ResolveBySession("Tencent.QQMusic"));
+        Assert.True(((IList<IPlaybackSourcePolicy>)registry.All).IsReadOnly);
+    }
+
+    [Fact]
+    public void Registry_without_generic_preserves_raw_metadata_and_default_parameters()
+    {
+        var registry = new PlaybackSourceRegistry([]);
+        var (policy, adapter) = registry.ResolveSelectionBySession("unknown.app");
+        var raw = new PlaybackMetadata(" title ", " artist ", " album ", 1234);
+
+        Assert.Equal(PlaybackSourceIds.AutoFallback, policy.Key);
+        Assert.Equal(raw, policy.NormalizeMetadata(raw));
+        Assert.Equal(PlaybackSwitchPolicy.Default, policy.Switch);
+        Assert.Equal(PlaybackTimingPolicy.Default, policy.Timing);
+        Assert.False(policy.Capabilities.SupportsSeek);
+        Assert.Null(policy.PreferredLyricsSource);
+        Assert.Equal(new CoverPolicy(), policy.Cover);
+        Assert.Same(policy, registry.ResolveByKey("missing"));
+        Assert.Equal(policy.Key, adapter.Key);
+        Assert.Equal(policy.Capabilities.ProvidesCover, adapter.ProvidesCover);
+        Assert.Same(policy, registry.ResolveBySession("cloudmusic.exe"));
+    }
+
+    [Fact]
+    public void Qq_aumids_share_policy_and_timing_but_have_independent_cover_adapters()
+    {
+        var executable = TestPlugins.Registry.ResolveSelectionBySession("QQMusic.exe");
+        var application = TestPlugins.Registry.ResolveSelectionBySession("Tencent.QQMusic");
+
+        Assert.Same(executable.Policy, application.Policy);
+        Assert.Equal(PlaybackSwitchPolicy.Default, application.Policy.Switch);
+        Assert.Equal(PlaybackTimingPolicy.Default, application.Policy.Timing);
+        Assert.NotSame(executable.Adapter, application.Adapter);
+        Assert.Equal(application.Policy.Key, application.Adapter.Key);
+    }
+
+    [Theory]
+    [InlineData("QQMusic.exe")]
+    [InlineData("Tencent.QQMusic")]
+    [InlineData("tencent.qqmusic")]
+    public void Registry_resolves_observed_qqmusic_aumid(string aumid)
     {
         Assert.Equal(
             PlaybackSourceIds.QqMusic,
-            PlaybackSourceRegistry.ResolveBySession("QQMusic.exe").Key);
+            TestPlugins.Registry.ResolveBySession(aumid).Key);
     }
 
     [Fact]
@@ -226,13 +287,13 @@ public class PlaybackSourcePolicyTests
     {
         Assert.Equal(
             PlaybackSourceIds.NetEase,
-            PlaybackSourceRegistry.ResolveBySession("cloudmusic.exe").Key);
+            TestPlugins.Registry.ResolveBySession("cloudmusic.exe").Key);
     }
 
     [Fact]
     public void Netease_policy_uses_wall_clock_and_ignores_degenerate_timeline()
     {
-        var policy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.NetEase);
+        var policy = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.NetEase);
 
         Assert.False(policy.Timing.TrustLastUpdatedTime);
         Assert.False(policy.Timing.AllowFreshSnapshotExtrapolation);
@@ -243,6 +304,32 @@ public class PlaybackSourcePolicyTests
         Assert.False(policy.Switch.UseChangingAsEarlySignal);
         Assert.False(policy.Switch.UseDurationChangeAsEarlySignal);
         Assert.False(policy.Switch.UsePositionRegressionAsEarlySignal);
+        Assert.Equal(new CoverPolicy(true, 5000, 250), policy.Cover);
+        Assert.Equal(PlaybackSourceIds.NetEase, policy.PreferredLyricsSource);
+    }
+
+    [Fact]
+    public async Task Registry_applies_netease_cover_replacement_and_read_throttle()
+    {
+        var (policy, adapter) = TestPlugins.Registry.ResolveSelectionBySession("cloudmusic.exe");
+        byte[] cover = [1];
+        var reads = 0;
+        var media = new PlaybackMedia("title", "artist", "album", _ =>
+        {
+            reads++;
+            return Task.FromResult<byte[]?>(cover);
+        });
+
+        Assert.Equal(policy.Capabilities.ProvidesCover, adapter.ProvidesCover);
+        Assert.Equal(PlaybackCoverAction.Available,
+            (await adapter.GetCoverAsync(new("same", media, 1000), default)).Action);
+        cover = [2];
+        Assert.Equal(PlaybackCoverAction.NoChange,
+            (await adapter.GetCoverAsync(new("same", media, 1100), default)).Action);
+        Assert.Equal(1, reads);
+        Assert.Equal(PlaybackCoverAction.Available,
+            (await adapter.GetCoverAsync(new("same", media, 1250), default)).Action);
+        Assert.Equal(2, reads);
     }
 
     [Fact]
@@ -250,19 +337,19 @@ public class PlaybackSourcePolicyTests
     {
         Assert.Equal(
             PlaybackSourceIds.QqMusic,
-            PlaybackSourceRegistry.ResolveAdapterBySession("QQMusic.exe").Key);
+            TestPlugins.Registry.ResolveAdapterBySession("QQMusic.exe").Key);
         Assert.Equal(
             PlaybackSourceIds.NetEase,
-            PlaybackSourceRegistry.ResolveAdapterBySession("cloudmusic.exe").Key);
+            TestPlugins.Registry.ResolveAdapterBySession("cloudmusic.exe").Key);
         Assert.Equal(
             PlaybackSourceIds.AutoFallback,
-            PlaybackSourceRegistry.ResolveAdapterBySession("unknown.exe").Key);
+            TestPlugins.Registry.ResolveAdapterBySession("unknown.exe").Key);
     }
 
     [Fact]
     public void Qq_metadata_normalization_trims_values()
     {
-        var policy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.QqMusic);
+        var policy = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.QqMusic);
 
         var normalized = policy.NormalizeMetadata(new PlaybackMetadata(
             " title ",
@@ -524,7 +611,7 @@ public class PlaybackPositionTrackerTests
     [Fact]
     public void Netease_track_switch_starts_wall_clock_position_immediately()
     {
-        var policy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.NetEase);
+        var policy = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.NetEase);
         var tracker = new PlaybackPositionTracker(policy.Timing, policy.Switch);
         tracker.OnTrackSwitch(10_000);
         tracker.OnTrackConfirmed();
@@ -542,7 +629,7 @@ public class PlaybackPositionTrackerTests
     [Fact]
     public void Netease_pause_freezes_last_computed_position_instead_of_raw_zero()
     {
-        var policy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.NetEase);
+        var policy = TestPlugins.Registry.ResolveByKey(PlaybackSourceIds.NetEase);
         var tracker = new PlaybackPositionTracker(policy.Timing, policy.Switch);
         tracker.OnTrackSwitch(9_000);
         tracker.Sample(

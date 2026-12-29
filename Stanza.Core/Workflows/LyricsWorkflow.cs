@@ -83,11 +83,11 @@ internal sealed class LyricsWorkflow
     {
         cancellationToken.ThrowIfCancellationRequested();
         var revision = _requests?.Revision;
-        if (FindChoice(query) is { } choice)
+        if (FindChoice(query) is { } choice && Lyrics.HasSource(choice.SourceKey))
         {
             // 旧版普通曲目缓存可能仍是错误自动歌词，只信任明确属于此候选的缓存。
             if (await Lyrics.TryLoadCachedAsync(
-                    LyricsLoader.CandidateCacheKey(query.Key, choice), generation, cancellationToken, query.Key) is { } cached)
+                    Lyrics.CurrentCandidateCacheKey(query.Key, choice), generation, cancellationToken, query.Key) is { } cached)
                 return cached;
             if (!Lyrics.IsCurrentGeneration(generation))
                 return LyricsLoadResult.NotFound;

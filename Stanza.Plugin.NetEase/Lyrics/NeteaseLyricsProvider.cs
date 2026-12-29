@@ -1,21 +1,20 @@
 using Lyricify.Lyrics.Helpers;
 using Lyricify.Lyrics.Models;
 using Lyricify.Lyrics.Searchers;
+using Stanza.Core.Lyrics;
 using Stanza.Core.Models;
+using Stanza.Sdk;
 
-namespace Stanza.Infrastructure.Lyrics;
+namespace Stanza.Plugin.NetEase;
 
 /// <summary>网易云音乐歌词源：搜索候选，按 ID 取 Yrc/Lrc 并解析时间轴（Yrc 含逐字）。</summary>
-public sealed class NeteaseLyricsProvider : ILyricsProvider
+internal sealed class NeteaseLyricsProvider(IPluginHost host) : ILyricsProvider
 {
     /// <inheritdoc />
     public string Key => "NetEase";
 
     /// <inheritdoc />
     public string Name => "网易云音乐";
-
-    /// <inheritdoc />
-    public Task<LyricsResult> LoadAsync(LyricsQuery query) => new LyricsProviderChain(this).LoadAsync(query);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(LyricsQuery query)
@@ -32,7 +31,7 @@ public sealed class NeteaseLyricsProvider : ILyricsProvider
         }
         catch (Exception ex)
         {
-            AppLog.Error($"网易云搜索候选失败: {ex.Message}");
+            host.Log("Error", $"网易云搜索候选失败: {ex.Message}");
             return [];
         }
     }
@@ -52,7 +51,7 @@ public sealed class NeteaseLyricsProvider : ILyricsProvider
     }
 
     /// <summary>按歌曲 ID 取词并解析：Yrc（逐字）优先，无 Yrc 回退 Lrc；翻译按时间对齐</summary>
-    private static async Task<LyricsResult> LoadByIdAsync(string id, string titleForLog)
+    private async Task<LyricsResult> LoadByIdAsync(string id, string titleForLog)
     {
         try
         {
@@ -64,8 +63,8 @@ public sealed class NeteaseLyricsProvider : ILyricsProvider
             if (lyric.Nolyric)
                 return new LyricsResult(LyricsLoadResult.Instrumental, []);
 
-            // 翻译：Tlyric（逐行）优先，Ytlrc（逐字）兜底；复用 QQ 的 LRC 翻译解析
-            var translationMap = QqMusicLyricsProvider.BuildTranslationMap(
+            // 翻译：Tlyric（逐行）优先，Ytlrc（逐字）兜底。
+            var translationMap = LyricsTranslation.BuildTranslationMap(
                 lyric.Tlyric?.Lyric ?? lyric.Ytlrc?.Lyric);
 
             var parsed = ParseTimedLines(lyric.Yrc?.Lyric, lyric.Lrc?.Lyric, translationMap);
@@ -77,7 +76,7 @@ public sealed class NeteaseLyricsProvider : ILyricsProvider
         }
         catch (Exception ex)
         {
-            AppLog.Error($"网易云取词失败: {ex.Message}");
+            host.Log("Error", $"网易云取词失败: {ex.Message}");
             return new LyricsResult(LyricsLoadResult.NotFound, []);
         }
     }
@@ -143,7 +142,7 @@ public sealed class NeteaseLyricsProvider : ILyricsProvider
             l.EndTime,
             transLines.Count == lines.Count
                 ? transLines[i]
-                : QqMusicLyricsProvider.MatchByTime(l.StartTime, translationMap),
+                : LyricsTranslation.MatchByTime(l.StartTime, translationMap),
             l.Words)).ToList();
     }
 }

@@ -39,6 +39,7 @@ internal interface IPlaybackGateway : IDisposable
     Task InitializeAsync(CancellationToken cancellationToken);
     IReadOnlyList<PlaybackSourceOption> GetPlaybackSources();
     void RefreshSelection();
+    void Rebind();
     void SetPlaybackSource(string? mode, IReadOnlyList<string>? allowedAppIds = null);
 }
 

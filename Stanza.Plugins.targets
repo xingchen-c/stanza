@@ -1,0 +1,36 @@
+<Project>
+    <Target Name="_GetStanzaPluginFiles" Condition="'$(DesignTimeBuild)' != 'true'">
+        <ItemGroup>
+            <_StanzaPluginProject Include="@(ProjectReference)"
+                                  Condition="$([System.String]::Copy('%(ProjectReference.Filename)').StartsWith('Stanza.Plugin.'))" />
+        </ItemGroup>
+        <!-- 与无 RID 的类库 ProjectReference 一致，查询实际输出路径；保留 Configuration 和 ArtifactsPath。 -->
+        <MSBuild Projects="@(_StanzaPluginProject)" Targets="GetTargetPath"
+                 Properties="Configuration=$(Configuration);Platform=$(Platform)"
+                 RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained">
+            <Output TaskParameter="TargetOutputs" ItemName="_StanzaPluginAssembly" />
+        </MSBuild>
+        <ItemGroup>
+            <_StanzaPluginAssembly>
+                <PluginId>$([System.String]::Copy('%(_StanzaPluginAssembly.Filename)').Replace('Stanza.Plugin.', '').ToLowerInvariant())</PluginId>
+            </_StanzaPluginAssembly>
+            <_StanzaPluginFile Include="%(_StanzaPluginAssembly.RootDir)%(_StanzaPluginAssembly.Directory)**\*">
+                <PluginId>%(_StanzaPluginAssembly.PluginId)</PluginId>
+            </_StanzaPluginFile>
+        </ItemGroup>
+    </Target>
+
+    <Target Name="CopyStanzaBuildPlugins" AfterTargets="Build" DependsOnTargets="_GetStanzaPluginFiles"
+            Condition="'$(DesignTimeBuild)' != 'true'">
+        <Copy SourceFiles="@(_StanzaPluginFile)"
+              DestinationFiles="@(_StanzaPluginFile->'$(TargetDir)plugins\%(PluginId)\%(RecursiveDir)%(Filename)%(Extension)')"
+              SkipUnchangedFiles="true" />
+    </Target>
+
+    <Target Name="CopyStanzaPublishPlugins" AfterTargets="Publish" DependsOnTargets="_GetStanzaPluginFiles"
+            Condition="'$(DesignTimeBuild)' != 'true'">
+        <Copy SourceFiles="@(_StanzaPluginFile)"
+              DestinationFiles="@(_StanzaPluginFile->'$(PublishDir)plugins\%(PluginId)\%(RecursiveDir)%(Filename)%(Extension)')"
+              SkipUnchangedFiles="true" />
+    </Target>
+</Project>

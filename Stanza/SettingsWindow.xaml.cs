@@ -1,51 +1,39 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Shapes;
+using System.Windows.Threading;
 using Stanza.Core.Models;
-using Stanza.Interop;
+using Stanza.Core.Ports;
 
 namespace Stanza;
 
-/// <summary>设置窗口：编辑并保存 AppSettings</summary>
+/// <summary>设置中心：一般设置实时预览，插件变更独立保存。</summary>
 public partial class SettingsWindow
 {
-    // 保存设置时保留与界面无关的字段（如手动位置偏移），避免被默认值覆盖
     private readonly ISettingsStore _settingsStore;
     private readonly IAutoStart _autoStart;
     private readonly AppSettings _baseSettings;
     private readonly SettingsViewModel _viewModel;
     private readonly Func<IReadOnlyList<PlaybackSourceOption>> _getPlaybackSources;
+    private readonly DispatcherTimer _previewTimer;
     private IReadOnlyList<PlaybackSourceOption> _detectedPlaybackSources = [];
     private bool _refreshingPlaybackSources;
+    private bool _initialized;
+    private bool _hasUnsavedChanges;
+    private double _previewPositionMs;
 
-    /// <summary>用当前设置初始化窗口，并把控件事件绑定到实时预览与保存流程。</summary>
     public SettingsWindow(AppSettings settings, ISettingsStore settingsStore, IAutoStart autoStart,
         Func<IReadOnlyList<PlaybackSourceOption>> getPlaybackSources)
     {
-        InitializeComponent();
         _settingsStore = settingsStore;
         _autoStart = autoStart;
-        SourceInitialized += (_, _) => TryEnableMica();
         _baseSettings = settings;
         _viewModel = SettingsViewModel.FromSettings(settings);
         _getPlaybackSources = getPlaybackSources;
-        RefreshPlaybackSources();
-        PlaybackSourceCombo.DropDownOpened += (_, _) => RefreshPlaybackSources();
-
-        // ToggleSwitch 旋钮动画由代码驱动（XAML 模板触发器无法解析模板内名称）
-        WireToggleAnimation(FluentFlyoutCheck);
-        WireToggleAnimation(IndependentCheck);
-        WireToggleAnimation(AutoWidthCheck);
-        WireToggleAnimation(MediaControlsCheck);
-        WireToggleAnimation(PlaybackWhitelistCheck);
-        WireToggleAnimation(HideOnPauseCheck);
-        WireToggleAnimation(ClickThroughCheck);
-        WireToggleAnimation(AutoStartCheck);
+        InitializeComponent();
 
         FontSizeSlider.Value = settings.FontSize;
         OffsetSlider.Value = settings.LyricOffsetMs;
@@ -54,89 +42,89 @@ public partial class SettingsWindow
         HideOnPauseCheck.IsChecked = settings.HideOnPause;
         AutoStartCheck.IsChecked = settings.AutoStart;
         PlaybackWhitelistCheck.IsChecked = settings.PlaybackSourceWhitelistEnabled;
-        UpdatePlaybackWhitelistState();
-        FluentFlyoutCheck.IsChecked = settings.TaskbarLocatorWhitelist
-            .Any(k => string.Equals(k, "FluentFlyout", StringComparison.OrdinalIgnoreCase));
-        IndependentCheck.IsChecked = settings.TaskbarLocatorWhitelist
-            .Any(k => string.Equals(k, "Independent", StringComparison.OrdinalIgnoreCase));
+        AutomaticPlacementOption.IsChecked = _viewModel.AutomaticPlacement;
+        IndependentPlacementOption.IsChecked = !_viewModel.AutomaticPlacement;
         AutoWidthCheck.IsChecked = settings.AutoCardWidth;
         WidthSlider.Value = settings.CardWidth;
-        WidthSlider.IsEnabled = !settings.AutoCardWidth;
+        SelectOption(DirectionCombo, settings.PlacementDirection);
+        foreach (RadioButton swatch in ColorSwatches.Children)
+            swatch.IsChecked = string.Equals((string)swatch.Tag, settings.LyricColor, StringComparison.OrdinalIgnoreCase);
+        SelectOption(CompatibilityCombo, settings.CompatibilityMode);
+        SelectOption(AnimationCombo, settings.AnimationSpeed);
+        VersionText.Text = $"Stanza {AppVersion.Display}";
+        AboutVersionText.Text = AppVersion.Display;
+        RefreshPlaybackSources();
+        UpdatePlaybackWhitelistState();
+        PlaybackSourceCombo.DropDownOpened += (_, _) => RefreshPlaybackSources();
 
-        // 滑块实时数值显示
-        FontSizeSlider.ValueChanged += (_, _) => FontSizeValue.Text = $"{FontSizeSlider.Value:F0} px";
-        OffsetSlider.ValueChanged += (_, _) => OffsetValue.Text = $"{OffsetSlider.Value:F0} ms";
-        WidthSlider.ValueChanged += (_, _) => WidthValue.Text = $"{WidthSlider.Value:F0} px";
-
-        VersionText.Text = $"v{AppVersion.Display}";
-
-        foreach (ComboBoxItem item in DirectionCombo.Items)
-            if (item.Tag?.ToString() == settings.PlacementDirection)
+        _previewTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Background,
+            (_, _) =>
             {
-                DirectionCombo.SelectedItem = item;
-                break;
-            }
-
-        foreach (ComboBoxItem item in ColorCombo.Items)
-            if (item.Tag?.ToString() == settings.LyricColor)
-            {
-                ColorCombo.SelectedItem = item;
-                break;
-            }
-
-        foreach (ComboBoxItem item in CompatibilityCombo.Items)
-            if (item.Tag?.ToString() == settings.CompatibilityMode)
-            {
-                CompatibilityCombo.SelectedItem = item;
-                break;
-            }
-
-        foreach (ComboBoxItem item in AnimationCombo.Items)
-            if (item.Tag?.ToString() == settings.AnimationSpeed)
-            {
-                AnimationCombo.SelectedItem = item;
-                break;
-            }
-
-        // 初始值填充完成后再接预览事件，避免初始化时误触发
+                _previewPositionMs = (_previewPositionMs + 40) % 6000;
+                UpdateLyricPreview();
+            }, Dispatcher);
+        _previewTimer.Stop();
+        LyricPreviewProgress.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _previewTimer.Stop()));
+        LyricPreviewProgress.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
+        {
+            if (!_previewPaused && LyricsPage.Visibility == Visibility.Visible) _previewTimer.Start();
+        }));
+        _initialized = true;
         WirePreviewEvents();
+        ShowSelectedPage();
+        UpdateLocalPreviews();
+        InstallPluginButton.IsEnabled = false;
+        PluginCountText.Text = "插件管理不可用";
     }
 
-    /// <summary>保存成功后触发（主窗口据此重新应用设置）</summary>
-    public event Action? Saved;
+    internal SettingsWindow(AppSettings settings, ISettingsStore settingsStore, IAutoStart autoStart,
+        Func<IReadOnlyList<PlaybackSourceOption>> getPlaybackSources, IPluginManager plugins)
+        : this(settings, settingsStore, autoStart, getPlaybackSources)
+    {
+        _plugins = plugins;
+        RefreshPluginList();
+        InstallPluginButton.IsEnabled = true;
+    }
 
-    /// <summary>任一设置项变化时触发（主窗口据此实时预览，不落盘）</summary>
+    public event Action? Saved;
     public event Action<AppSettings>? PreviewChanged;
 
-    private void AutoWidth_Changed(object sender, RoutedEventArgs e)
+    private static void SelectOption(ComboBox combo, string value)
     {
-        WidthSlider.IsEnabled = AutoWidthCheck.IsChecked != true;
+        foreach (ComboBoxItem item in combo.Items)
+            if (string.Equals(item.Tag?.ToString(), value, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        var settings = BuildSettings();
-
-        // 任务栏定位白名单至少勾选一项：全不勾会导致定位没有依据，禁止保存
-        if (!_viewModel.IsValid)
-        {
-            MessageBox.Show(this, "至少勾选一种任务栏定位方式。", "Stanza",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        _settingsStore.Save(settings);
-        _autoStart.Apply(settings.AutoStart);
-        Saved?.Invoke();
-        Close();
+        if (TrySaveSettings()) Close();
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e)
+    private bool TrySaveSettings()
     {
-        Close();
+        var settings = BuildSettings();
+        try
+        {
+            _settingsStore.Save(settings);
+            _autoStart.Apply(settings.AutoStart);
+            _hasUnsavedChanges = false;
+            Saved?.Invoke();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SettingsStatusText.Text = $"设置未能完整保存：{ex.Message}";
+            return false;
+        }
     }
 
-    /// <summary>从当前控件状态构造 AppSettings（保存与实时预览共用）</summary>
+    private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
+    private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
     private AppSettings BuildSettings()
     {
         SyncViewModel();
@@ -145,20 +133,13 @@ public partial class SettingsWindow
 
     private void SyncViewModel()
     {
-        var whitelist = new List<string>();
-        if (FluentFlyoutCheck.IsChecked == true)
-            whitelist.Add("FluentFlyout");
-        if (IndependentCheck.IsChecked == true)
-            whitelist.Add("Independent");
-
         _viewModel.FontSize = FontSizeSlider.Value;
-        _viewModel.LyricColor = (ColorCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "#FFFFFFFF";
         _viewModel.LyricOffsetMs = (int)OffsetSlider.Value;
         _viewModel.ClickThrough = ClickThroughCheck.IsChecked == true;
         _viewModel.ShowMediaControls = MediaControlsCheck.IsChecked == true;
         _viewModel.HideOnPause = HideOnPauseCheck.IsChecked == true;
         _viewModel.AutoStart = AutoStartCheck.IsChecked == true;
-        _viewModel.TaskbarLocatorWhitelist = whitelist;
+        _viewModel.AutomaticPlacement = AutomaticPlacementOption.IsChecked == true;
         _viewModel.PlacementDirection = (DirectionCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Auto";
         _viewModel.AutoCardWidth = AutoWidthCheck.IsChecked == true;
         _viewModel.CardWidth = WidthSlider.Value;
@@ -166,31 +147,26 @@ public partial class SettingsWindow
         _viewModel.AnimationSpeed = (AnimationCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Normal";
     }
 
-    /// <summary>任一设置项变化时触发预览（任务栏定位白名单为空属于无效状态，跳过）</summary>
     private void OnPreviewChanged()
     {
         var settings = BuildSettings();
-        if (!_viewModel.IsValid)
-            return;
+        _hasUnsavedChanges = _viewModel.HasChanges(_baseSettings);
+        UpdateLocalPreviews();
+        UpdateSettingsStatus();
         PreviewChanged?.Invoke(settings);
     }
 
-    /// <summary>为所有设置控件接上预览事件（在初始值填充完成后调用）</summary>
     private void WirePreviewEvents()
     {
         FontSizeSlider.ValueChanged += (_, _) => OnPreviewChanged();
         OffsetSlider.ValueChanged += (_, _) => OnPreviewChanged();
         WidthSlider.ValueChanged += (_, _) => OnPreviewChanged();
-
-        ColorCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         DirectionCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         CompatibilityCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         AnimationCombo.SelectionChanged += (_, _) => OnPreviewChanged();
         PlaybackSourceCombo.SelectionChanged += (_, _) =>
         {
-            if (_refreshingPlaybackSources || PlaybackSourceCombo.SelectedItem is not PlaybackSourceOption selected)
-                return;
-
+            if (_refreshingPlaybackSources || PlaybackSourceCombo.SelectedItem is not PlaybackSourceOption selected) return;
             _viewModel.PlaybackSourceId = selected.Id;
             _viewModel.PlaybackSourceName = selected.Id == "Auto" ? "" :
                 _detectedPlaybackSources.FirstOrDefault(option => option.Id == selected.Id)?.DisplayName
@@ -200,14 +176,14 @@ public partial class SettingsWindow
         };
         PlaybackWhitelistCheck.Checked += (_, _) => PlaybackWhitelistChanged();
         PlaybackWhitelistCheck.Unchecked += (_, _) => PlaybackWhitelistChanged();
-
-        WireTogglePreview(ClickThroughCheck);
-        WireTogglePreview(MediaControlsCheck);
-        WireTogglePreview(HideOnPauseCheck);
-        WireTogglePreview(AutoStartCheck);
-        WireTogglePreview(FluentFlyoutCheck);
-        WireTogglePreview(IndependentCheck);
-        WireTogglePreview(AutoWidthCheck);
+        AutomaticPlacementOption.Checked += (_, _) => OnPreviewChanged();
+        IndependentPlacementOption.Checked += (_, _) => OnPreviewChanged();
+        foreach (var toggle in new[] { ClickThroughCheck, MediaControlsCheck, HideOnPauseCheck, AutoStartCheck,
+                     AutoWidthCheck })
+        {
+            toggle.Checked += (_, _) => OnPreviewChanged();
+            toggle.Unchecked += (_, _) => OnPreviewChanged();
+        }
     }
 
     private void RefreshPlaybackSources()
@@ -227,9 +203,8 @@ public partial class SettingsWindow
                 var check = new CheckBox
                 {
                     Content = detected ? option.DisplayName : $"{option.DisplayName}（未运行）",
-                    Foreground = (Brush)FindResource("TextPrimaryBrush"),
                     FontSize = 13,
-                    Margin = new Thickness(0, 5, 0, 5),
+                    Margin = new Thickness(0, 6, 0, 6),
                     IsChecked = _viewModel.PlaybackSourceWhitelist.Any(saved => saved.Id == option.Id)
                 };
                 check.Checked += (_, _) =>
@@ -246,13 +221,14 @@ public partial class SettingsWindow
             }
             PlaybackWhitelistEmpty.Visibility = PlaybackWhitelistOptions.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        finally
-        {
-            _refreshingPlaybackSources = false;
-        }
+        finally { _refreshingPlaybackSources = false; }
     }
 
-    private void RefreshPlaybackSources_Click(object sender, RoutedEventArgs e) => RefreshPlaybackSources();
+    private void RefreshPlaybackSources_Click(object sender, RoutedEventArgs e)
+    {
+        try { RefreshPlaybackSources(); }
+        catch (Exception ex) { SettingsStatusText.Text = $"无法刷新播放器：{ex.Message}"; }
+    }
 
     private void PlaybackWhitelistChanged()
     {
@@ -269,84 +245,138 @@ public partial class SettingsWindow
         PlaybackWhitelistPanel.IsEnabled = automatic;
     }
 
-    private void WireTogglePreview(ToggleButton toggle)
+    private void SettingsNavigation_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        toggle.Checked += (_, _) => OnPreviewChanged();
-        toggle.Unchecked += (_, _) => OnPreviewChanged();
+        if (_initialized && e.Source == SettingsNavigation) ShowSelectedPage();
     }
 
-    /// <summary>标题栏拖动窗口（try-catch：非主键按下时 DragMove 会抛）</summary>
+    private void ShowSelectedPage()
+    {
+        var selected = ((ListBoxItem)SettingsNavigation.SelectedItem).Tag?.ToString();
+        foreach (FrameworkElement page in PagesHost.Children)
+            page.Visibility = page.Name == $"{selected}Page" ? Visibility.Visible : Visibility.Collapsed;
+        PageTitle.Text = selected switch
+        {
+            "General" => "常规",
+            "Lyrics" => "歌词显示",
+            "Taskbar" => "任务栏",
+            "Player" => "播放器",
+            "Advanced" => "高级",
+            "About" => "关于",
+            _ => "插件管理"
+        };
+        PageScrollViewer.ScrollToTop();
+        if (selected == "Lyrics" && !_previewPaused) _previewTimer.Start();
+        else _previewTimer.Stop();
+        UpdateSettingsStatus();
+    }
+
+    private void UpdateSettingsStatus()
+    {
+        SettingsStatusText.Text = _pluginBusy ? "正在处理插件，请稍候…" : _hasUnsavedChanges ? "一般设置有未保存的更改" :
+            PluginsPage.Visibility == Visibility.Visible ? "插件变更独立保存，不受取消影响。" : "";
+    }
+
+    private void UpdateLocalPreviews()
+    {
+        FontSizeValue.Text = $"{FontSizeSlider.Value:F0} px";
+        OffsetValue.Text = $"{OffsetSlider.Value:+0;-0;0} ms";
+        WidthValue.Text = $"{WidthSlider.Value:F0} px";
+        WidthSlider.IsEnabled = AutoWidthCheck.IsChecked != true;
+        PlacementDirectionPanel.Visibility = _viewModel.AutomaticPlacement ? Visibility.Visible : Visibility.Collapsed;
+        LyricPreviewBase.FontSize = LyricPreviewActive.FontSize = FontSizeSlider.Value;
+        try { LyricPreviewActive.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_viewModel.LyricColor)); }
+        catch (FormatException) { LyricPreviewActive.Foreground = Brushes.White; }
+        UpdateLyricPreview();
+        UpdateTaskbarPreview();
+    }
+
+    private bool _previewPaused;
+    private bool _updatingPreviewProgress;
+
+    private void ColorSwatch_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_initialized)
+        {
+            _viewModel.LyricColor = (string)((RadioButton)sender).Tag;
+            OnPreviewChanged();
+        }
+    }
+
+    private void LyricPreviewProgress_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initialized && !_updatingPreviewProgress)
+        {
+            _previewPositionMs = e.NewValue * 60;
+            UpdateLyricPreview();
+        }
+    }
+
+    private void PreviewPlay_Click(object sender, RoutedEventArgs e)
+    {
+        _previewPaused = !_previewPaused;
+        PreviewPlayButton.Content = _previewPaused ? "播放" : "暂停";
+        System.Windows.Automation.AutomationProperties.SetName(PreviewPlayButton, _previewPaused ? "播放歌词预览" : "暂停歌词预览");
+        if (_previewPaused) _previewTimer.Stop();
+        else _previewTimer.Start();
+    }
+
+    private void UpdateLyricPreview()
+    {
+        var progress = Math.Clamp((_previewPositionMs + OffsetSlider.Value) / 6000, 0, 1);
+        LyricPreviewActive.Clip = new RectangleGeometry(new Rect(0, 0, LyricPreviewActive.ActualWidth * progress,
+            Math.Max(1, LyricPreviewActive.ActualHeight)));
+        _updatingPreviewProgress = true;
+        LyricPreviewProgress.Value = _previewPositionMs / 60;
+        _updatingPreviewProgress = false;
+        LyricPreviewTiming.Text = $"偏移 {OffsetSlider.Value:+0;-0;0} ms";
+    }
+
+    private void TaskbarPreview_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_initialized) UpdateTaskbarPreview();
+    }
+
+    private void UpdateTaskbarPreview()
+    {
+        var automatic = _viewModel.AutomaticPlacement;
+        var direction = (DirectionCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        var left = direction == "Left";
+        TaskbarAnchor.Visibility = automatic ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumn(TaskbarAnchor, left ? 2 : 0);
+        TaskbarAnchor.Margin = left ? new Thickness(8, 4, 0, 4) : new Thickness(0, 4, 8, 4);
+        TaskbarLyricCard.HorizontalAlignment = automatic
+            ? left ? HorizontalAlignment.Right : HorizontalAlignment.Left
+            : HorizontalAlignment.Center;
+        var available = Math.Max(60, TaskbarPreviewTrack.ActualWidth - 100);
+        TaskbarLyricCard.Width = AutoWidthCheck.IsChecked == true ? Math.Min(180, available) :
+            Math.Min(available, Math.Max(60, WidthSlider.Value / 3));
+        var placement = automatic ? direction switch
+        {
+            "Left" => "贴组件左侧",
+            "Right" => "贴组件右侧",
+            _ => "自动贴靠（图示右侧）"
+        } : "独立定位";
+        TaskbarPreviewCaption.Text = $"{(AutoWidthCheck.IsChecked == true ? "自动宽度" : $"{WidthSlider.Value:F0} px")} · {placement}";
+    }
+
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        try
-        {
-            DragMove();
-        }
-        catch
-        {
-            // 忽略非拖拽场景
-        }
+        if (e.ClickCount == 2) WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        else if (e.LeftButton == MouseButtonState.Pressed) DragMove();
     }
 
-    /// <summary>标题栏关闭按钮</summary>
-    private void Close_Click(object sender, RoutedEventArgs e)
+    private void SettingsWindow_Closing(object? sender, CancelEventArgs e)
     {
-        Close();
-    }
-
-    /// <summary>为 ToggleSwitch 接线旋钮位移动画（Checked/Unchecked）</summary>
-    private static void WireToggleAnimation(ToggleButton toggle)
-    {
-        toggle.Checked += (_, _) => AnimateKnob(toggle, true);
-        toggle.Unchecked += (_, _) => AnimateKnob(toggle, false);
-    }
-
-    /// <summary>动画旋钮平移：通过 Template.FindName 获取模板内元素，绕开模板触发器名称解析限制</summary>
-    private static void AnimateKnob(ToggleButton toggle, bool on)
-    {
-        if (toggle.Template.FindName("Knob", toggle) is not Ellipse knob ||
-            knob.RenderTransform is not TranslateTransform translate)
-            return;
-
-        var animation = new DoubleAnimation(on ? 20 : 0, TimeSpan.FromMilliseconds(120))
+        if (_pluginBusy)
         {
-            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
-        };
-        translate.BeginAnimation(TranslateTransform.XProperty, animation);
-    }
-
-    /// <summary>
-    ///     Win11 22H2+ 启用深色 Mica；失败/旧系统静默回退到 XAML 里的 #202020。
-    ///     先设深色模式再设 Mica backdrop（顺序反了 Mica 会是浅色），
-    ///     且只有 DwmSetWindowAttribute 返回成功才把背景交给 DWM。
-    /// </summary>
-    private void TryEnableMica()
-    {
-        try
-        {
-            if (Environment.OSVersion.Version.Build < 22621)
-                return; // Mica（DWMSBT_MAINWINDOW）需要 22H2
-
-            var hwnd = new WindowInteropHelper(this).Handle;
-
-            // DWMWA_USE_IMMERSIVE_DARK_MODE：先申请深色模式
-            // 该属性在少数系统版本可能被拒绝；不能因此跳过后续 backdrop。
-            var darkMode = 1;
-            NativeMethods.DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int));
-
-            // DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW
-            var backdrop = 2;
-            var hr = NativeMethods.DwmSetWindowAttribute(hwnd, 38, ref backdrop, sizeof(int));
-
-            // 只有调用成功（HRESULT ≥ 0）才把背景交给 DWM，否则保持回退色
-            Background = hr >= 0
-                ? Brushes.Transparent
-                : new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));
-        }
-        catch
-        {
-            // 回退到 XAML 里的 #202020
+            e.Cancel = true;
+            SettingsStatusText.Text = "插件操作尚未完成，请稍候。";
         }
     }
 
+    private void SettingsWindow_Closed(object? sender, EventArgs e)
+    {
+        _previewTimer.Stop();
+    }
 }

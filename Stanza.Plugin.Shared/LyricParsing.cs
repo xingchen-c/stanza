@@ -1,7 +1,14 @@
 using Lyricify.Lyrics.Models;
 using Stanza.Core.Models;
 
-namespace Stanza.Infrastructure.Lyrics;
+// 共享源码在各自程序集内使用独立名称空间，避免同时引用多个插件时类型重名。
+#if STANZA_QQMUSIC_PLUGIN
+namespace Stanza.Plugin.QQMusic;
+#elif STANZA_NETEASE_PLUGIN
+namespace Stanza.Plugin.NetEase;
+#else
+namespace Stanza.Plugin.Lrclib;
+#endif
 
 /// <summary>
 ///     歌词解析共享工具：QQ / 网易云 / LRCLIB 等词源共用的行时间戳读取与逐字提取，

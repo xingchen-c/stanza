@@ -10,6 +10,8 @@ internal sealed class LyricsProviderChain
     private readonly TimeSpan _totalBudget;
     private readonly ILyricsProvider[] _providers;
 
+    internal bool Contains(string sourceKey) => _providers.Any(p => p.Key == sourceKey);
+
     public LyricsProviderChain(params ILyricsProvider[] providers)
         : this(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(8), providers)
     {

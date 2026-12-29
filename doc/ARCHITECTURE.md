@@ -12,12 +12,22 @@
 
 | 项目 | 目标框架与内容 | 允许依赖 |
 | --- | --- | --- |
-| Stanza.Core | net10.0；Models、Playback、Lyrics、Workflows、Messaging、ReadModels、Ports | BCL、现有歌词比较依赖；不引用 WPF、WinRT、SQLite、Host、DI |
+| Stanza.Sdk | net10.0；插件入口、播放策略、歌词源与共享模型 | BCL，不依赖宿主 |
+| Stanza.Plugin.QQMusic / Generic / NetEase / Lrclib | net10.0；官方插件，与用户安装的插件使用同一契约 | SDK、各自的私有依赖 |
+| Stanza.Core | net10.0；Models、Playback、Lyrics、Workflows、Messaging、ReadModels、Ports | SDK、BCL、现有歌词比较依赖；不引用 WPF、WinRT、SQLite、Host、DI |
 | Stanza.Infrastructure | net10.0-windows10.0.22621.0；SMTC、歌词 Provider、SQLite、设置文件、自启、文件日志 | Core、WinRT、SQLite、现有歌词 SDK、Serilog |
 | Stanza | 既有 WPF 应用；Composition、Presentation、Desktop | Core；仅 Composition 装配 Infrastructure |
 | Stanza.Tests | 既有 xUnit；规则、工作流、真实存储与应用契约回归 | 上述项目，测试数据目录继续隔离 |
 
 UI 只持有 ICommandBus 和应用 Query 契约；不访问播放上下文、歌词加载器、WinRT 会话或容器。Core 通过端口访问平台。封面以原始字节跨越边界，由展示层保留 GDI+ 容错解码、缩放与冻结。
+
+### 运行期插件（2026-12）
+
+`ApplicationHost` 启动时从程序与数据目录的 `plugins/` 加载 [SDK 插件](../Stanza.Sdk/README.md)。`PluginCatalog` 按清单 ID 选版本、校验来源冲突。`Stanza.Plugins.targets` 负责把随附包复制到构建和发布目录；宿主不静态引用插件程序集。
+
+播放策略注册表从同一快照选择策略并创建会话级封面适配器。通用插件不可用时，宿主只保留默认参数和原始元数据。所有歌词源由插件提供，统一进入 `LyricsProviderChain`，不把播放器与某个词源绑定。每包的加载上下文仅用于隔离依赖，不是安全沙箱。
+
+`WindowFactory` 将同一个 `PluginCatalog` 通过 `IPluginManager` 交给设置中心。确认信任前只检查包，不执行插件代码。启停和用户版本管理不经过普通设置的保存/取消流程。只替换受影响的包；新版本加载失败时沿用原实例。实际来源变化后，`HostedPlayback` 在一次状态调度中替换策略和歌词链、取消对旧请求的等待，并强制重绑当前会话。旧歌词调用结束后才释放对应入口和加载上下文。手选记录不删，来源不可用时跳过；自动和候选内容缓存均区分歌词插件版本组合。
 
 ## 3. 状态与职责
 

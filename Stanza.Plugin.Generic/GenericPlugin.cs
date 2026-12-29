@@ -1,14 +1,19 @@
-using Stanza.Core.Models;
+using Stanza.Core.Playback;
+using Stanza.Sdk;
 
-namespace Stanza.Core.Playback.Policies;
+namespace Stanza.Plugin.Generic;
 
-/// <summary>未知播放器的保守策略，沿用当前公共默认行为。</summary>
+public sealed class GenericPlugin : IStanzaPlugin
+{
+    public PluginFeatures Create(IPluginHost host) => new(new GenericPlaybackSourcePolicy());
+}
+
 /// <summary>
 ///     未知播放器的保守策略：沿用标准 SMTC 时间线行为，不假设任何专有事件序列。
 /// </summary>
 internal sealed class GenericPlaybackSourcePolicy : IPlaybackSourcePolicy
 {
-    public string Key => PlaybackSourceIds.AutoFallback;
+    public string Key => "Generic";
     public string DisplayName => "通用播放器";
 
     public PlaybackSwitchPolicy Switch { get; } = PlaybackSwitchPolicy.Default;

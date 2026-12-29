@@ -1,13 +1,22 @@
 namespace Stanza.Core.Playback;
 
+public readonly record struct PlaybackMetadata(string Title, string Artist, string Album, int? DurationMs);
+
+public sealed record CoverPolicy(bool AllowSameTrackReplacement = false, int ReplacementWindowMs = 0, int ReadThrottleMs = 0);
+
 /// <summary>
 ///     播放源行为策略：来源识别、元数据规整，以及切歌、时间线和播放能力参数。
-///     本接口不执行平台操作；平台操作由 IPlaybackSourceAdapter 承担。
+///     平台操作、封面读取和时序调度由宿主负责。
 /// </summary>
-internal interface IPlaybackSourcePolicy
+public interface IPlaybackSourcePolicy
 {
-    /// <summary>策略唯一 Key，与 PlaybackSourceIds 对应。</summary>
+    /// <summary>稳定的策略标识；Generic 表示通用兜底策略。</summary>
     string Key { get; }
+
+    /// <summary>仅在匹配证据接近时偏好的歌词源，不限制跨平台搜索。</summary>
+    string? PreferredLyricsSource => null;
+
+    CoverPolicy Cover => new();
 
     /// <summary>展示名称，用于日志和诊断。</summary>
     string DisplayName { get; }

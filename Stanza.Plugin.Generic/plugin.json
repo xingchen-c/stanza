@@ -1,0 +1,8 @@
+{
+  "id": "stanza.generic",
+  "name": "通用播放器",
+  "capabilities": ["playback"],
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "Stanza.Plugin.Generic.dll"
+}

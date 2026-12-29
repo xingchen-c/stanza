@@ -2,7 +2,7 @@ using Stanza.Core.Models;
 
 namespace Stanza;
 
-/// <summary>设置窗口的编辑状态、校验和 AppSettings 构造逻辑。</summary>
+/// <summary>设置窗口的编辑状态和 AppSettings 构造逻辑。</summary>
 internal sealed class SettingsViewModel
 {
     public double FontSize { get; set; }
@@ -12,7 +12,7 @@ internal sealed class SettingsViewModel
     public bool ShowMediaControls { get; set; }
     public bool HideOnPause { get; set; }
     public bool AutoStart { get; set; }
-    public List<string> TaskbarLocatorWhitelist { get; set; } = [];
+    public bool AutomaticPlacement { get; set; } = true;
     public string PlacementDirection { get; set; } = "Auto";
     public bool AutoCardWidth { get; set; }
     public double CardWidth { get; set; }
@@ -23,7 +23,21 @@ internal sealed class SettingsViewModel
     public bool PlaybackSourceWhitelistEnabled { get; set; }
     public List<PlaybackSourceOption> PlaybackSourceWhitelist { get; set; } = [];
 
-    public bool IsValid => TaskbarLocatorWhitelist.Count > 0;
+    // 旧版仅勾选组件贴靠的配置也归入自动定位，保存时补齐独立定位回退。
+    private static bool UsesAutomaticPlacement(AppSettings settings) =>
+        settings.TaskbarLocatorWhitelist.Contains("FluentFlyout", StringComparer.OrdinalIgnoreCase);
+
+    public bool HasChanges(AppSettings settings) =>
+        FontSize != settings.FontSize || LyricColor != settings.LyricColor || LyricOffsetMs != settings.LyricOffsetMs ||
+        ClickThrough != settings.ClickThrough || ShowMediaControls != settings.ShowMediaControls ||
+        HideOnPause != settings.HideOnPause || AutoStart != settings.AutoStart ||
+        AutomaticPlacement != UsesAutomaticPlacement(settings) ||
+        PlacementDirection != settings.PlacementDirection || AutoCardWidth != settings.AutoCardWidth ||
+        CardWidth != settings.CardWidth || CompatibilityMode != settings.CompatibilityMode ||
+        AnimationSpeed != settings.AnimationSpeed || PlaybackSourceId != settings.PlaybackSourceId ||
+        PlaybackSourceName != settings.PlaybackSourceName ||
+        PlaybackSourceWhitelistEnabled != settings.PlaybackSourceWhitelistEnabled ||
+        !PlaybackSourceWhitelist.SequenceEqual(settings.PlaybackSourceWhitelist);
 
     public static SettingsViewModel FromSettings(AppSettings settings)
     {
@@ -36,7 +50,7 @@ internal sealed class SettingsViewModel
             ShowMediaControls = settings.ShowMediaControls,
             HideOnPause = settings.HideOnPause,
             AutoStart = settings.AutoStart,
-            TaskbarLocatorWhitelist = [.. settings.TaskbarLocatorWhitelist],
+            AutomaticPlacement = UsesAutomaticPlacement(settings),
             PlacementDirection = settings.PlacementDirection,
             AutoCardWidth = settings.AutoCardWidth,
             CardWidth = settings.CardWidth,
@@ -60,7 +74,7 @@ internal sealed class SettingsViewModel
             ShowMediaControls = ShowMediaControls,
             HideOnPause = HideOnPause,
             AutoStart = AutoStart,
-            TaskbarLocatorWhitelist = [.. TaskbarLocatorWhitelist],
+            TaskbarLocatorWhitelist = AutomaticPlacement ? ["FluentFlyout", "Independent"] : ["Independent"],
             PlacementDirection = PlacementDirection,
             ManualOffsetX = baseSettings.ManualOffsetX,
             ManualOffsetY = baseSettings.ManualOffsetY,

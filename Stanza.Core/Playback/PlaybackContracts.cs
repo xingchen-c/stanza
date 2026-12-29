@@ -18,13 +18,6 @@ internal readonly record struct PlaybackSample(
     bool ShouldRender,
     string? SkipReason);
 
-/// <summary>播放源策略规整后的曲目元数据。</summary>
-internal readonly record struct PlaybackMetadata(
-    string Title,
-    string Artist,
-    string Album,
-    int? DurationMs);
-
 /// <summary>封面读取请求：由公共协调器提供统一上下文，适配器只负责取图。</summary>
 internal readonly record struct PlaybackCoverRequest(
     string TrackKey,

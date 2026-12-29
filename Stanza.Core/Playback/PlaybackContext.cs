@@ -20,7 +20,7 @@ internal sealed class PlaybackContext
     internal int LastTimelineEventLogMs;
     internal PlaybackState PlaybackState = PlaybackState.Unknown;
     internal PlaybackCapabilities Capabilities = new(false, false, false, false, false);
-    internal IPlaybackSourcePolicy SourcePolicy = PlaybackSourceRegistry.ResolveByKey(PlaybackSourceIds.AutoFallback);
+    internal IPlaybackSourcePolicy SourcePolicy = new FallbackPlaybackSourcePolicy();
     internal PlaybackPositionTracker PositionTracker = new(PlaybackTimingPolicy.Default, PlaybackSwitchPolicy.Default);
     internal string SourceAppUserModelId = "?";
     internal string? LastNoSessionStatus;

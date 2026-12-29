@@ -9,9 +9,17 @@ internal sealed class SmtcPlaybackSession : IPlaybackSession, IDisposable
     public SmtcPlaybackSession(GlobalSystemMediaTransportControlsSession session)
     {
         _session = session;
-        session.MediaPropertiesChanged += OnMedia;
-        session.TimelinePropertiesChanged += OnTimeline;
-        session.PlaybackInfoChanged += OnPlayback;
+        try
+        {
+            session.MediaPropertiesChanged += OnMedia;
+            session.TimelinePropertiesChanged += OnTimeline;
+            session.PlaybackInfoChanged += OnPlayback;
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
     public event Action<IPlaybackSession>? MediaChanged;
     public event Action<IPlaybackSession>? TimelineChanged;
@@ -50,8 +58,12 @@ internal sealed class SmtcPlaybackSession : IPlaybackSession, IDisposable
     public async Task NextAsync() => _ = await _session.TrySkipNextAsync();
     public void Dispose()
     {
-        _session.MediaPropertiesChanged -= OnMedia;
-        _session.TimelinePropertiesChanged -= OnTimeline;
-        _session.PlaybackInfoChanged -= OnPlayback;
+        try
+        {
+            _session.MediaPropertiesChanged -= OnMedia;
+            _session.TimelinePropertiesChanged -= OnTimeline;
+            _session.PlaybackInfoChanged -= OnPlayback;
+        }
+        catch (Exception ex) { AppLog.Debug($"SMTC 会话退订失败: {ex.Message}"); }
     }
 }

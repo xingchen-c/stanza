@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Stanza.Sdk/Stanza.Sdk.csproj" Private="false" />
+    <PackageReference Include="Lyricify.Lyrics.Helper" Version="0.2.0" />
+    <InternalsVisibleTo Include="Stanza.Tests" />
+    <Compile Include="../Stanza.Plugin.Shared/LyricParsing.cs" Link="Lyrics/LyricParsing.cs" />
+    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

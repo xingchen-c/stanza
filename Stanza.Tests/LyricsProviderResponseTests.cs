@@ -5,6 +5,8 @@ using System.Text.Json;
 using Lyricify.Lyrics.Providers.Web;
 using Stanza.Core.Models;
 using Stanza.Core.Lyrics;
+using Stanza.Plugin.QQMusic;
+using Stanza.Plugin.NetEase;
 using Xunit;
 
 namespace Stanza.Tests;
@@ -49,7 +51,7 @@ public class LyricsProviderResponseTests
         try
         {
             var query = new LyricsQuery(title, artist, durationMs, null, "QQ");
-            var candidates = await new QqMusicLyricsProvider().GetCandidatesAsync(query);
+            var candidates = await new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).GetCandidatesAsync(query);
             Assert.Equal(new[] { $"{title} {artist}", title }, searches);
             var ranked = LyricsCandidateRanker.Rank(candidates, query);
             Assert.Equal(id, ranked[0].Id);
@@ -101,7 +103,7 @@ public class LyricsProviderResponseTests
         try
         {
             var query = new LyricsQuery("Rendezvous", "Mili (ミリー)", 208533, null, "QQ");
-            var chain = new LyricsProviderChain(new QqMusicLyricsProvider());
+            var chain = new LyricsProviderChain(new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()));
             var candidates = await chain.GetCandidatesAsync(query);
             Assert.Equal(new[] { "729779783", "live" }, candidates.Select(c => c.Id));
             methods.Clear();
@@ -144,7 +146,7 @@ public class LyricsProviderResponseTests
         BaseApi.HttpClient = client;
         try
         {
-            var candidates = await new QqMusicLyricsProvider().GetCandidatesAsync(
+            var candidates = await new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).GetCandidatesAsync(
                 new LyricsQuery("Rendezvous", "Mili", 208533));
             Assert.True(mobileRequested);
             Assert.Empty(candidates);
@@ -179,7 +181,7 @@ public class LyricsProviderResponseTests
         try
         {
             var query = new LyricsQuery("【盗墓笔记】见闻山海 (剧情版)", "银临", 226000);
-            var candidates = await new QqMusicLyricsProvider().GetCandidatesAsync(query);
+            var candidates = await new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).GetCandidatesAsync(query);
             Assert.Equal(2, candidates.Count);
             Assert.Contains(candidates, c => c.Id == "other");
             Assert.Equal("correct", Assert.Single(LyricsCandidateRanker.Decide(
@@ -206,7 +208,7 @@ public class LyricsProviderResponseTests
         BaseApi.HttpClient = client;
         try
         {
-            var candidates = await new QqMusicLyricsProvider().GetCandidatesAsync(
+            var candidates = await new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).GetCandidatesAsync(
                 new LyricsQuery("三春序", "浮生梦", 226000));
             Assert.Equal("346389934", Assert.Single(candidates).Id);
             Assert.Equal("keep", Assert.Single(client.DefaultRequestHeaders.GetValues("X-Stanza-Test")));
@@ -240,7 +242,7 @@ public class LyricsProviderResponseTests
         BaseApi.HttpClient = client;
         try
         {
-            var candidates = await new QqMusicLyricsProvider().GetCandidatesAsync(
+            var candidates = await new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).GetCandidatesAsync(
                 new LyricsQuery("三春序", "浮生梦", 226000));
             Assert.Equal("correct", Assert.Single(candidates).Id);
         }
@@ -275,7 +277,7 @@ public class LyricsProviderResponseTests
         try
         {
             var query = new LyricsQuery("致 (TO.) (Outro)", "Jony J", 220805);
-            var candidates = await new LyricsProviderChain(new QqMusicLyricsProvider())
+            var candidates = await new LyricsProviderChain(new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()))
                 .GetCandidatesAsync(query).WaitAsync(TimeSpan.FromSeconds(7));
             Assert.True(desktopCanceled);
             Assert.Equal("460094300", Assert.Single(candidates).Id);
@@ -310,7 +312,7 @@ public class LyricsProviderResponseTests
         try
         {
             var query = new LyricsQuery("【前缀】三春序 (Live)", "浮生梦", 226000);
-            var candidates = await new LyricsProviderChain(new QqMusicLyricsProvider())
+            var candidates = await new LyricsProviderChain(new QqMusicLyricsProvider(new Stanza.Core.Lyrics.PluginHost()))
                 .GetCandidatesAsync(query).WaitAsync(TimeSpan.FromSeconds(7));
             Assert.True(mobileRequested);
             Assert.Equal("other", Assert.Single(candidates).Id);
@@ -337,7 +339,7 @@ public class LyricsProviderResponseTests
         {
             var candidate = new LyricCandidate("NetEase", "网易云音乐", "2154905641",
                 "三春序", "浮生梦, 汐音社", "三春序", 226000, null);
-            var result = await new NeteaseLyricsProvider().LoadCandidateAsync(candidate);
+            var result = await new NeteaseLyricsProvider(new Stanza.Core.Lyrics.PluginHost()).LoadCandidateAsync(candidate);
             Assert.Equal(expected, result.Status);
             if (expected == LyricsLoadResult.Loaded)
                 Assert.Equal("歌词", Assert.Single(result.Lines).Text);

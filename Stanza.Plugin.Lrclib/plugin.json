@@ -1,0 +1,8 @@
+{
+  "id": "stanza.lrclib",
+  "name": "LRCLIB",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "Stanza.Plugin.Lrclib.dll",
+  "capabilities": ["lyrics"]
+}

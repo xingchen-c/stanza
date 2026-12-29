@@ -1,7 +1,7 @@
 namespace Stanza.Core.Playback;
 
 /// <summary>时间线可信度、位置外推、暂停冻结和 seek 阈值策略。</summary>
-internal sealed record PlaybackTimingPolicy(
+public sealed record PlaybackTimingPolicy(
     bool TrustLastUpdatedTime,
     bool AllowFreshSnapshotExtrapolation,
     int FreshSnapshotMaxAgeMs,

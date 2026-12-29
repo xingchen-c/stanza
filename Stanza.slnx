@@ -1,4 +1,9 @@
 <Solution>
+    <Project Path="Stanza.Sdk/Stanza.Sdk.csproj"/>
+    <Project Path="Stanza.Plugin.QQMusic/Stanza.Plugin.QQMusic.csproj"/>
+    <Project Path="Stanza.Plugin.Generic/Stanza.Plugin.Generic.csproj"/>
+    <Project Path="Stanza.Plugin.NetEase/Stanza.Plugin.NetEase.csproj"/>
+    <Project Path="Stanza.Plugin.Lrclib/Stanza.Plugin.Lrclib.csproj"/>
     <Project Path="Stanza\Stanza.csproj"/>
     <Project Path="Stanza.Tests\Stanza.Tests.csproj"/>
   <Project Path="Stanza.Core/Stanza.Core.csproj" />

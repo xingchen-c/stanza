@@ -568,8 +568,8 @@ public sealed class ArchitectureTests
         gate.SetResult([1, 2, 3]);
         await pending;
         Assert.Empty(cover.Data);
-        var first = PlaybackSourceRegistry.ResolveAdapterByKey(PlaybackSourceIds.QqMusic);
-        var second = PlaybackSourceRegistry.ResolveAdapterByKey(PlaybackSourceIds.QqMusic);
+        var first = TestPlugins.Registry.ResolveSelectionBySession("QQMusic.exe").Adapter;
+        var second = TestPlugins.Registry.ResolveSelectionBySession("QQMusic.exe").Adapter;
         var request = new PlaybackCoverRequest("same", media, 1000);
         Assert.Equal(PlaybackCoverAction.Available, (await first.GetCoverAsync(request, default)).Action);
         Assert.Equal(PlaybackCoverAction.Available, (await second.GetCoverAsync(request, default)).Action);

@@ -11,9 +11,6 @@ public interface ILyricsProvider
     /// <summary>来源名称（日志/调试用）</summary>
     string Name { get; }
 
-    /// <summary>按统一查询加载歌词；返回结果（含行列表）</summary>
-    Task<LyricsResult> LoadAsync(LyricsQuery query);
-
     /// <summary>返回搜索元数据，供自动与手动统一排序；不支持的源返回空列表</summary>
     Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync(LyricsQuery query)
     {

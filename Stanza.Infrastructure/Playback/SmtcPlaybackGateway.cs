@@ -10,7 +10,7 @@ namespace Stanza.Infrastructure.Playback;
 ///     SMTC 会话选择器：负责管理器初始化、会话发现、筛选和选择。
 ///     对上层只发布当前选中的会话及其播放源策略。
 /// </summary>
-internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlaybackGateway
+internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher, PlaybackSourceRegistry registry) : IPlaybackGateway
 {
     private SmtcPlaybackSession? _selected;
     private bool _disposed;
@@ -55,7 +55,7 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
         }
     }
 
-    private static string GetDisplayName(string aumid)
+    private string GetDisplayName(string aumid)
     {
         try
         {
@@ -65,7 +65,7 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
         }
         catch { }
 
-        var policy = PlaybackSourceRegistry.ResolveBySession(aumid);
+        var policy = registry.ResolveBySession(aumid);
         if (policy.Key != PlaybackSourceIds.AutoFallback)
             return policy.DisplayName;
 
@@ -123,6 +123,16 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
         dispatcher.Post(() => { if (!_disposed) RefreshSelection(); });
     }
 
+    public void Rebind()
+    {
+        if (_disposed) return;
+        // 不能按相同 SMTC 会话去重：策略和歌词来源可能均已改变。
+        DetachSession();
+        _lastSelectionWasEmpty = true;
+        SelectionChanged?.Invoke(null);
+        RefreshSelection();
+    }
+
     public void RefreshSelection()
     {
         if (_disposed) return;
@@ -140,6 +150,7 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
             .ToList();
 
         var selectedIndex = PlaybackSourceSelector.SelectIndex(
+            registry,
             [.. pairs.Select(x => x.Descriptor)],
             PlaybackSourceMode,
             GetCurrentSessionId(pairs),
@@ -162,20 +173,23 @@ internal sealed class SmtcPlaybackGateway(IStateDispatcher dispatcher) : IPlayba
         if (ReferenceEquals(_session, selected.Session))
             return;
 
-        _lastSelectionWasEmpty = false;
+        var (policy, adapter) = registry.ResolveSelectionBySession(
+            selected.Descriptor.SourceAppUserModelId);
+        // 订阅成功后才能记住会话；失败时下一次定时刷新仍要重试同一个 SMTC 对象。
+        var next = new SmtcPlaybackSession(selected.Session);
         _selected?.Dispose();
+        _selected = next;
         _session = selected.Session;
-        _selected = new SmtcPlaybackSession(selected.Session);
-
-        var policy = PlaybackSourceRegistry.ResolveBySession(
-            selected.Descriptor.SourceAppUserModelId);
-        var adapter = PlaybackSourceRegistry.ResolveAdapterBySession(
-            selected.Descriptor.SourceAppUserModelId);
-        SelectionChanged?.Invoke(new PlaybackSelection(
-            _selected,
-            policy,
-            adapter,
-            selected.Descriptor.SourceAppUserModelId));
+        _lastSelectionWasEmpty = false;
+        try
+        {
+            SelectionChanged?.Invoke(new PlaybackSelection(next, policy, adapter, selected.Descriptor.SourceAppUserModelId));
+        }
+        catch
+        {
+            DetachSession();
+            throw;
+        }
     }
 
     private PlaybackSessionDescriptor CreateDescriptor(

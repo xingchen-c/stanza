@@ -16,23 +16,25 @@ public class SettingsViewModelTests
         var viewModel = SettingsViewModel.FromSettings(baseSettings);
 
         viewModel.FontSize = 20;
-        viewModel.TaskbarLocatorWhitelist = ["FluentFlyout"];
+        viewModel.AutomaticPlacement = false;
 
         var result = viewModel.ToSettings(baseSettings);
 
         Assert.Equal(20, result.FontSize);
         Assert.Equal(12.5, result.ManualOffsetX);
         Assert.Equal(-8.25, result.ManualOffsetY);
-        Assert.Equal(["FluentFlyout"], result.TaskbarLocatorWhitelist);
+        Assert.Equal(["Independent"], result.TaskbarLocatorWhitelist);
     }
 
     [Fact]
-    public void Empty_locator_whitelist_is_invalid()
+    public void 旧版仅贴靠组件的设置按自动定位读取并在保存时补齐回退()
     {
-        var viewModel = SettingsViewModel.FromSettings(new AppSettings());
-        viewModel.TaskbarLocatorWhitelist = [];
-
-        Assert.False(viewModel.IsValid);
+        var settings = new AppSettings { TaskbarLocatorWhitelist = ["FluentFlyout"] };
+        var viewModel = SettingsViewModel.FromSettings(settings);
+        Assert.True(viewModel.AutomaticPlacement);
+        Assert.False(viewModel.HasChanges(settings));
+        Assert.Equal(["FluentFlyout", "Independent"], viewModel.ToSettings(settings).TaskbarLocatorWhitelist);
+        Assert.Equal(["FluentFlyout"], settings.TaskbarLocatorWhitelist);
     }
 
     [Fact]

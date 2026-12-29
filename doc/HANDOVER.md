@@ -9,7 +9,7 @@ Stanza 是 Windows 11 任务栏上的轻量歌词小组件，基于 SMTC 获取�
 - .NET 10 LTS / WPF；WinForms 只用于托盘。目标框架为 `net10.0-windows10.0.22621.0`；`global.json` 限定稳定版 10.0 SDK，不跨主版本滚动。
 - 当前优先维护 QQ 音乐主流程；网易云播放策略保留，新增适配暂缓。
 - 播放器来源与歌词来源相互独立；QQ 播放器也可以使用网易云或 LRCLIB 的歌词。
-- Core / Infrastructure / WPF 三项目；Microsoft DI + Generic Host、Command / Query + Handler / Context / Workflow，目标与验收见 [架构实施文档](./ARCHITECTURE.md)。无运行期插件。
+- Core / Infrastructure / WPF 宿主通过 `PluginCatalog` 加载 QQ、Generic、网易云、LRCLIB 和用户安装的插件；契约见 [Stanza.Sdk](../Stanza.Sdk/README.md)。宿主继续采用 Microsoft DI + Generic Host、Command / Query + Handler / Context / Workflow，见 [架构实施文档](./ARCHITECTURE.md)。
 
 接手前先看根目录 `AGENTS.md`、本文件和对应专题文档，再检查 `git status --short` 与 diff。不能假设提交已经包含用户工作区中的改动，也不能回退不属于自己的修改。
 
@@ -28,7 +28,7 @@ Stanza 是 Windows 11 任务栏上的轻量歌词小组件，基于 SMTC 获取�
 | `Stanza.Core/Workflows/` | 播放/歌词/封面编排，独立运行循环与应用任务集合 |
 | `Stanza.Core/Messaging/` | Command、Handler 与总线接口，不依赖 DI |
 | `Stanza.Core/ReadModels/` | 不可变显示快照、投影与 Query |
-| `Stanza.Infrastructure/` | SMTC 会话、QQ/网易云/LRCLIB、SQLite、设置文件、自启和日志 |
+| `Stanza.Infrastructure/` | SMTC 会话、插件加载与管理、SQLite、设置文件、自启和日志 |
 
 通用 `Services` 层以及 `SmtcSessionService`、`LyricsService`、`LyricsCoordinator`、`AppServices` 已移除。状态分别由 PlaybackContext 和 LyricsContext 唯一拥有；Workflow 不复制第二套状态。Core 使用 net10.0，不引用 Windows UI / WinRT / SQLite / Host / DI。
 
@@ -110,7 +110,7 @@ Stanza 是 Windows 11 任务栏上的轻量歌词小组件，基于 SMTC 获取�
 - 设置文件通过实例 `ISettingsStore`，自启通过 `IAutoStart`；日志保留 `AppLog` 门面并绑定 Core 日志端口，关键决策 Info、诊断 Debug。
 - SQLite 共用 `lyrics_cache` / `lyrics_choice` / `lyrics_offset`，WAL；`synchronous=NORMAL` 和 `busy_timeout=3000` 需在连接层正确应用。
 - `lyrics_offset` 是用户配置，不随清缓存或选择记忆淘汰。专辑偏移缺失时回退至通用偏移；归零通常删除记录，有非零通用偏移时显式保存本专辑的零值。启动读入内存，ticker 不做数据库 IO；数据库不可用时仅保留本次运行的偏移。
-- 自动缓存按算法版本和查询指纹区分，并存储候选决策证据；手选使用候选专用缓存，旧普通缓存不混用，详见 [匹配文档](./MATCH-SCORING.md)。
+- 自动缓存按算法版本、查询指纹和歌词插件版本组合区分，并存储候选决策证据；手选使用候选专用缓存，旧普通缓存不混用，详见 [匹配文档](./MATCH-SCORING.md)。
 - 真实 `AppLog` 初始化会创建目录并清理旧日志。测试程序集现通过模块初始化器，在业务静态服务初始化前将 `STANZA_DATA_DIR` 指向独立临时目录，并清除单文件覆盖变量；测试运行真实存储和日志实现。新增独立探针仍需显式规划数据目录，不能依赖测试程序集替它隔离。
 
 ## 8. 接手与验证顺序

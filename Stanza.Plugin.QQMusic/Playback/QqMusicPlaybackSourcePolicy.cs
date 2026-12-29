@@ -1,5 +1,3 @@
-using Stanza.Core.Models;
-
 namespace Stanza.Core.Playback.Policies;
 
 /// <summary>
@@ -11,10 +9,12 @@ internal sealed class QqMusicPlaybackSourcePolicy : IPlaybackSourcePolicy
     private static readonly string[] QqAumids =
     [
         // 实机确认：Windows SMTC 返回的 QQ 音乐 SourceAppUserModelId。
-        "QQMusic.exe"
+        "QQMusic.exe",
+        "Tencent.QQMusic"
     ];
 
-    public string Key => PlaybackSourceIds.QqMusic;
+    public string Key => "QQ";
+    public string PreferredLyricsSource => "QQ";
     public string DisplayName => "QQ 音乐";
 
     public PlaybackSwitchPolicy Switch { get; } = new(
